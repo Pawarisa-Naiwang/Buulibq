@@ -1,1801 +1,2999 @@
+
+// ============================================================
+// BUU LIBRARY QUEST
+// File: js/admin.js
+// Version 2.3.0
+// Backend Admin Dashboard & Question Bank
+// ============================================================
+
 "use strict";
-// BUU Library Quest — admin
 
-/**
- * admin-enhancements.js
- * 1. ส่วนที่ 6 Question Bank: รองรับการอัปโหลดไฟล์รูปภาพจากเครื่อง + แสดงตัวอย่าง
- * 2. ส่วนที่ 9 Leaderboard Management: แยกแท็บดูอันดับคะแนนตามแต่ละด่าน/หมวดหมู่
- */
-(function (window) {
-  'use strict';
+let activeAdminTab = "overview";
+let adminLeaderboardStage = "ALL";
+let adminSelectedRoomId = null;
+let adminSelectedStageId = null;
+let adminDashboardRequestId = 0;
+let adminLoginBusy = false;
+let adminSessionTimer = null;
 
+const backendAdminModules = new Map();
 
-  // ==================== ส่วนที่ 6: อัปโหลดรูปภาพใน Question Bank ====================
-  function compressImageToDataURL(file, maxWidth = 800, quality = 0.8) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          let width = img.width;
-          let height = img.height;
+const AdminState = {
+  busy: false,
+  questionSearch: "",
+  questionStatus: "ALL"
+};
 
 
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
+// ============================================================
+// 1. UI UTILITIES
+// ============================================================
+
+function adminElement(id) {
+  return document.getElementById(id);
+}
+
+function adminSetHidden(id, hidden) {
+  adminElement(id)?.classList.toggle("hidden", hidden);
+}
+
+function adminSetText(id, value) {
+  const el = adminElement(id);
+  if (el) el.textContent = String(value ?? "");
+}
+
+function createAdminUIElement(tag, className = "", text = "") {
+  const el = document.createElement(tag);
+
+  if (className) el.className = className;
+
+  el.textContent = String(text ?? "");
+
+  return el;
+}
+
+function createAdminNotice(message, isError = false) {
+  return createAdminUIElement(
+    "div",
+    isError
+      ? "p-3 rounded-xl bg-red-50 text-red-700 text-sm font-bold"
+      : "p-3 rounded-xl bg-purple-50 text-purple-800 text-sm",
+    message
+  );
+}
+
+function createAdminActionButton(label, callback, className = "") {
+  const button = createAdminUIElement(
+    "button",
+    className ||
+      "px-3 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-sm font-bold",
+    label
+  );
+
+  button.type = "button";
+
+  button.addEventListener("click", async () => {
+    try {
+      await callback();
+    } catch (error) {
+      window.alert(error.message || "เกิดข้อผิดพลาด");
+    }
+  });
+
+  return button;
+}
+
+function formatAdminNumber(value, decimals = 0) {
+  const number = Number(value);
+
+  return Number.isFinite(number)
+    ? number.toLocaleString("th-TH", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals
+      })
+    : "-";
+}
+
+function formatAdminDate(value) {
+  if (!value) return "-";
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return String(value);
+  }
+
+  return date.toLocaleString("th-TH", {
+    timeZone: "Asia/Bangkok"
+  });
+}
+
+function adminToday() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(new Date());
+}
+
+function adminCard() {
+  return createAdminUIElement(
+    "section",
+    "bg-white border border-purple-200 rounded-2xl p-4 space-y-3"
+  );
+}
+
+function adminHeading(text) {
+  return createAdminUIElement(
+    "h3",
+    "text-xl font-extrabold text-purple-950",
+    text
+  );
+}
+
+function adminInput(value = "", type = "text") {
+  const input = createAdminUIElement(
+    "input",
+    "w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+  );
+
+  input.type = type;
+  input.value = value ?? "";
+
+  return input;
+}
+
+function adminTextarea(value = "") {
+  const input = createAdminUIElement(
+    "textarea",
+    "w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+  );
+
+  input.rows = 3;
+  input.value = value ?? "";
+
+  return input;
+}
+
+function adminSelect(options, selected = "") {
+  const select = createAdminUIElement(
+    "select",
+    "w-full px-3 py-2 border border-slate-300 rounded-xl bg-white text-sm font-bold"
+  );
+
+  options.forEach(item => {
+    const option = document.createElement("option");
+
+    option.value = String(item.value);
+    option.textContent = String(item.label);
+
+    select.appendChild(option);
+  });
+
+  if (selected !== "") {
+    select.value = String(selected);
+  }
+
+  return select;
+}
+
+function adminField(label, input) {
+  const wrapper = createAdminUIElement(
+    "label",
+    "block space-y-1"
+  );
+
+  wrapper.append(
+    createAdminUIElement(
+      "span",
+      "block text-xs font-bold text-slate-700",
+      label
+    ),
+    input
+  );
+
+  return wrapper;
+}
+
+function adminActions() {
+  return createAdminUIElement(
+    "div",
+    "flex flex-wrap items-center gap-2"
+  );
+}
+
+function adminGreenButton(label, callback) {
+  return createAdminActionButton(
+    label,
+    callback,
+    "px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold"
+  );
+}
+
+function adminGrayButton(label, callback) {
+  return createAdminActionButton(
+    label,
+    callback,
+    "px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold"
+  );
+}
+
+function adminRedButton(label, callback) {
+  return createAdminActionButton(
+    label,
+    callback,
+    "px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-sm font-bold"
+  );
+}
+
+function adminArray(data, key) {
+  if (Array.isArray(data)) return data;
+
+  if (Array.isArray(data?.[key])) {
+    return data[key];
+  }
+
+  if (Array.isArray(data?.data)) {
+    return data.data;
+  }
+
+  if (Array.isArray(data?.data?.[key])) {
+    return data.data[key];
+  }
+
+  throw new Error("รูปแบบข้อมูล Backend ไม่ถูกต้อง: " + key);
+}
+
+function adminUnwrap(data) {
+  return data?.data ?? data;
+}
+
+function adminIsTrue(value) {
+  return value === true ||
+    String(value).toUpperCase() === "TRUE";
+}
+
+function adminStatus(value) {
+  return String(value || "").toUpperCase();
+}
+
+function adminText(value, label, max = 1000, required = true) {
+  const text = String(value ?? "").trim();
+
+  if (required && !text) {
+    throw new Error("กรุณาระบุ" + label);
+  }
+
+  if (text.length > max) {
+    throw new Error(label + "ยาวเกินกำหนด");
+  }
+
+  if (/^[=+@-]/.test(text)) {
+    throw new Error(label + "ขึ้นต้นด้วยอักขระที่ไม่อนุญาต");
+  }
+
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text)) {
+    throw new Error(label + "มีอักขระที่ไม่อนุญาต");
+  }
+
+  return text;
+}
+
+function adminInteger(value, label, min, max) {
+  const number = Number(value);
+
+  if (
+    !Number.isInteger(number) ||
+    number < min ||
+    number > max
+  ) {
+    throw new Error(
+      label + "ต้องอยู่ระหว่าง " + min + "–" + max
+    );
+  }
+
+  return number;
+}
+
+function adminImageURL(value) {
+  const text = String(value || "").trim();
+
+  if (!text) return "";
+
+  if (text.length > 2000) {
+    throw new Error("URL รูปภาพยาวเกินกำหนด");
+  }
+
+  let url;
+
+  try {
+    url = new URL(text);
+  } catch (_) {
+    throw new Error("URL รูปภาพไม่ถูกต้อง");
+  }
+
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password
+  ) {
+    throw new Error("กรุณาใช้ URL แบบ HTTPS");
+  }
+
+  return url.href;
+}
+
+function adminTable(headers, rows) {
+  const wrapper = createAdminUIElement(
+    "div",
+    "overflow-x-auto border border-purple-100 rounded-xl"
+  );
+
+  const table = createAdminUIElement(
+    "table",
+    "w-full text-left text-xs sm:text-sm"
+  );
+
+  const thead = createAdminUIElement(
+    "thead",
+    "bg-purple-100 text-purple-900"
+  );
+
+  const headerRow = document.createElement("tr");
+
+  headers.forEach(header => {
+    headerRow.appendChild(
+      createAdminUIElement(
+        "th",
+        "p-3 whitespace-nowrap",
+        header
+      )
+    );
+  });
+
+  thead.appendChild(headerRow);
+
+  const tbody = createAdminUIElement(
+    "tbody",
+    "divide-y divide-slate-100"
+  );
+
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = createAdminUIElement(
+      "td",
+      "p-5 text-center text-slate-500",
+      "ยังไม่มีข้อมูล"
+    );
+
+    td.colSpan = headers.length;
+
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  rows.forEach(row => {
+    const tr = document.createElement("tr");
+
+    row.forEach(value => {
+      const td = createAdminUIElement("td", "p-3");
+
+      if (value instanceof Node) {
+        td.appendChild(value);
+      } else {
+        td.textContent = String(value ?? "-");
+      }
+
+      tr.appendChild(td);
+    });
+
+    tbody.appendChild(tr);
+  });
+
+  table.append(thead, tbody);
+  wrapper.appendChild(table);
+
+  return wrapper;
+}
+
+function createAdminKPICard(label, value) {
+  const card = adminCard();
+
+  card.append(
+    createAdminUIElement(
+      "div",
+      "text-xs font-bold text-slate-500",
+      label
+    ),
+    createAdminUIElement(
+      "div",
+      "text-3xl font-extrabold text-purple-800",
+      value
+    )
+  );
+
+  return card;
+}
+
+function adminImagePreview(value) {
+  if (!value) return null;
+
+  try {
+    const image = createAdminUIElement(
+      "img",
+      "max-h-40 max-w-full object-contain rounded-xl"
+    );
+
+    image.src = adminImageURL(value);
+    image.alt = "รูปภาพประกอบ";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+
+    image.onerror = () => image.remove();
+
+    return image;
+  } catch (_) {
+    return null;
+  }
+}
 
 
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', quality));
-        };
-        img.onerror = reject;
-        img.src = event.target.result;
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
+// ============================================================
+// 2. ADMIN AUTHENTICATION
+// ============================================================
+
+function requireBackendAdmin() {
+  if (
+    !window.AdminAPI?.isLoggedIn() ||
+    !window.AdminAPI.hasRole("ADMIN")
+  ) {
+    throw new Error("กรุณาเข้าสู่ระบบ Admin");
+  }
+}
+
+function setupAdminEmailInput() {
+  let input = adminElement("adminEmailInput");
+
+  if (input) return input;
+
+  const password = adminElement("adminPasswordInput");
+
+  if (!password || !password.parentNode) {
+    return null;
+  }
+
+  input = adminInput("", "email");
+  input.id = "adminEmailInput";
+  input.placeholder = "อีเมลผู้ดูแลระบบ";
+  input.autocomplete = "username";
+  input.required = true;
+
+  const wrapper = adminField("อีเมล Admin", input);
+
+  password.parentNode.insertBefore(wrapper, password);
+
+  password.type = "password";
+  password.autocomplete = "current-password";
+
+  return input;
+}
+
+function showAdminLoginError(message) {
+  adminSetText("adminLoginError", message);
+  adminSetHidden("adminLoginError", false);
+}
+
+function showAdminLogin() {
+  setupAdminEmailInput();
+
+  const password = adminElement("adminPasswordInput");
+
+  if (password) password.value = "";
+
+  adminSetHidden("adminLoginError", true);
+  adminSetHidden("adminLoginModal", false);
+
+  adminElement("adminEmailInput")?.focus();
+}
+
+async function attemptAdminLogin() {
+  if (adminLoginBusy) return;
+
+  const email = setupAdminEmailInput();
+  const password = adminElement("adminPasswordInput");
+  const submit = adminElement("btnSubmitAdminLogin");
+
+  if (!email || !password) return;
+
+  if (!window.AdminAPI) {
+    showAdminLoginError("AdminAPI ยังไม่พร้อม");
+    return;
+  }
+
+  adminLoginBusy = true;
+
+  if (submit) submit.disabled = true;
+
+  adminSetHidden("adminLoginError", true);
+
+  try {
+    await AdminAPI.login(
+      email.value.trim(),
+      password.value
+    );
+
+    password.value = "";
+
+    if (!AdminAPI.hasRole("ADMIN")) {
+      await AdminAPI.logout();
+
+      throw new Error("บัญชีนี้ไม่มีสิทธิ์จัดการระบบ");
+    }
+
+    adminSetHidden("adminLoginModal", true);
+
+    openAdminDashboard("overview");
+
+    startAdminSessionMonitor();
+
+  } catch (error) {
+    showAdminLoginError(error.message);
+  } finally {
+    adminLoginBusy = false;
+
+    if (submit) submit.disabled = false;
+  }
+}
+
+function startAdminSessionMonitor() {
+  stopAdminSessionMonitor();
+
+  adminSessionTimer = setInterval(async () => {
+    if (!window.AdminAPI?.isLoggedIn()) {
+      stopAdminSessionMonitor();
+      return;
+    }
+
+    const valid = await AdminAPI.validateSession();
+
+    if (!valid) {
+      closeBackendAdminDashboard();
+      showAdminLogin();
+      showAdminLoginError("Session หมดอายุ กรุณาเข้าสู่ระบบใหม่");
+    }
+  }, 60000);
+}
+
+function stopAdminSessionMonitor() {
+  if (adminSessionTimer) {
+    clearInterval(adminSessionTimer);
+    adminSessionTimer = null;
+  }
+}
+
+function closeBackendAdminDashboard() {
+  adminDashboardRequestId++;
+
+  adminSetHidden("adminDashboardModal", true);
+
+  adminElement("adminTabContent")?.replaceChildren();
+}
+
+async function logoutBackendAdmin() {
+  stopAdminSessionMonitor();
+
+  closeBackendAdminDashboard();
+
+  try {
+    await window.AdminAPI?.logout();
+  } finally {
+    adminSelectedRoomId = null;
+    adminSelectedStageId = null;
+    AdminState.questionSearch = "";
+    AdminState.questionStatus = "ALL";
+  }
+}
+
+function renderAdminProfileBar() {
+  const modal = adminElement("adminDashboardModal");
+
+  if (!modal) return;
+
+  let bar = adminElement("backendAdminProfileBar");
+
+  if (!bar) {
+    bar = adminActions();
+    bar.id = "backendAdminProfileBar";
+
+    const close = adminElement("btnCloseAdminDashboard");
+
+    if (close?.parentNode) {
+      close.parentNode.appendChild(bar);
+    } else {
+      modal.prepend(bar);
+    }
+  }
+
+  bar.replaceChildren();
+
+  const profile = AdminAPI.getProfile();
+
+  bar.append(
+    createAdminUIElement(
+      "span",
+      "text-xs font-bold text-purple-800",
+      (profile?.display_name || profile?.email || "Admin") +
+        " • " + (profile?.role || "")
+    ),
+    adminRedButton(
+      "ออกจากระบบ",
+      logoutBackendAdmin
+    )
+  );
+}
+
+
+// ============================================================
+// 3. DASHBOARD NAVIGATION
+// ============================================================
+
+function updateAdminNavStyles() {
+  document.querySelectorAll(".admin-nav-btn").forEach(btn => {
+    const selected = btn.dataset.adminTab === activeAdminTab;
+
+    btn.className = selected
+      ? "admin-nav-btn text-left px-3 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold bg-purple-700 text-white shadow whitespace-nowrap"
+      : "admin-nav-btn text-left px-3 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-slate-700 hover:bg-purple-50 whitespace-nowrap";
+  });
+}
+
+function openAdminDashboard(tab = "overview") {
+  if (
+    !window.AdminAPI?.isLoggedIn() ||
+    !window.AdminAPI.hasRole("ADMIN")
+  ) {
+    showAdminLogin();
+    return;
+  }
+
+  activeAdminTab = tab;
+
+  adminSetHidden("adminDashboardModal", false);
+
+  renderAdminProfileBar();
+  updateAdminNavStyles();
+  renderAdminTabContent();
+}
+
+function adminIsCurrent(container, requestId) {
+  return Boolean(
+    container?.isConnected &&
+    window.AdminAPI?.isLoggedIn() &&
+    window.AdminAPI.hasRole("ADMIN") &&
+    requestId === adminDashboardRequestId
+  );
+}
+
+function registerBackendAdminModule(tab, renderer) {
+  if (
+    typeof tab !== "string" ||
+    typeof renderer !== "function"
+  ) {
+    throw new Error("Admin Module ไม่ถูกต้อง");
+  }
+
+  backendAdminModules.set(tab, renderer);
+}
+
+async function renderAdminTabContent() {
+  const container = adminElement("adminTabContent");
+
+  if (!container) return;
+
+  if (
+    !window.AdminAPI?.isLoggedIn() ||
+    !window.AdminAPI.hasRole("ADMIN")
+  ) {
+    closeBackendAdminDashboard();
+    return;
+  }
+
+  const requestId = ++adminDashboardRequestId;
+
+  container.replaceChildren(
+    createAdminNotice("กำลังโหลดข้อมูล...")
+  );
+
+  if (AdminState.busy) {
+    container.replaceChildren(
+      createAdminNotice("กำลังบันทึกข้อมูล กรุณารอสักครู่"),
+      adminGrayButton("โหลดใหม่", renderAdminTabContent)
+    );
+
+    return;
+  }
+
+  const renderer = backendAdminModules.get(activeAdminTab);
+
+  if (!renderer) {
+    container.replaceChildren(
+      adminHeading("เมนูอยู่ระหว่างปรับปรุง"),
+      createAdminNotice(
+        "เมนูนี้ยังไม่เปิดใช้งาน เพื่อป้องกันการใช้ข้อมูล Local Storage เดิม"
+      )
+    );
+
+    return;
+  }
+
+  try {
+    await renderer(container, requestId);
+  } catch (error) {
+    if (adminIsCurrent(container, requestId)) {
+      container.replaceChildren(
+        createAdminNotice(error.message, true),
+        adminGrayButton("ลองใหม่", renderAdminTabContent)
+      );
+    }
+  }
+}
+
+
+// ============================================================
+// 4. SAFE ADMIN MUTATIONS
+// ============================================================
+
+async function adminMutation(
+  container,
+  requestId,
+  operation,
+  confirmation = ""
+) {
+  requireBackendAdmin();
+
+  if (
+    AdminState.busy ||
+    !adminIsCurrent(container, requestId)
+  ) {
+    return false;
+  }
+
+  if (confirmation && !window.confirm(confirmation)) {
+    return false;
+  }
+
+  AdminState.busy = true;
+
+  const controls = Array.from(
+    container.querySelectorAll("button,input,select,textarea")
+  ).map(element => ({
+    element,
+    disabled: element.disabled
+  }));
+
+  controls.forEach(item => {
+    item.element.disabled = true;
+  });
+
+  let success = false;
+
+  try {
+    await operation();
+
+    success = true;
+
+  } catch (error) {
+    if (adminIsCurrent(container, requestId)) {
+      window.alert(
+        error.message +
+        "\nกรุณาตรวจสอบข้อมูลล่าสุดก่อนส่งคำสั่งซ้ำ"
+      );
+    }
+  } finally {
+    AdminState.busy = false;
+
+    controls.forEach(item => {
+      if (item.element.isConnected) {
+        item.element.disabled = item.disabled;
+      }
     });
   }
 
+  if (
+    success &&
+    adminIsCurrent(container, requestId)
+  ) {
+    await renderAdminTabContent();
+  }
 
-  function setupQuestionImageUploader({ urlInputSelector, containerSelector }) {
-    const urlInput = document.querySelector(urlInputSelector);
-    const targetParent = containerSelector
-      ? document.querySelector(containerSelector)
-      : urlInput?.parentElement;
-
-
-    if (!urlInput || !targetParent) return;
-    if (targetParent.querySelector('#qbImageUploadWrapper')) return;
-
-
-    const wrapper = document.createElement('div');
-    wrapper.id = 'qbImageUploadWrapper';
-    wrapper.className = 'mt-2 flex flex-col gap-2';
-    wrapper.innerHTML = `
-      <div class="flex flex-wrap items-center gap-2">
-        <label class="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-sm transition">
-          <span>📁 อัปโหลดรูปภาพจากเครื่อง</span>
-          <input type="file" id="qbImageFileInput" accept="image/*" class="hidden" />
-        </label>
-        <button type="button" id="qbClearImageBtn" class="hidden px-2.5 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold">
-          🗑️ ลบรูปภาพ
-        </button>
-      </div>
-      <div id="qbImagePreviewBox" class="hidden mt-1 p-2 border-2 border-dashed border-purple-300 rounded-xl bg-purple-50/50 max-w-xs">
-        <img id="qbImagePreviewImg" src="" alt="Preview" class="max-h-36 rounded-lg mx-auto object-contain" />
-      </div>
-    `;
+  return success;
+}
 
 
-    targetParent.appendChild(wrapper);
+// ============================================================
+// 5. BACKEND DATA HELPERS
+// ============================================================
 
+async function adminLoadRooms() {
+  return adminArray(
+    await AdminAPI.getRooms(),
+    "rooms"
+  );
+}
 
-    const fileInput = wrapper.querySelector('#qbImageFileInput');
-    const clearBtn = wrapper.querySelector('#qbClearImageBtn');
-    const previewBox = wrapper.querySelector('#qbImagePreviewBox');
-    const previewImg = wrapper.querySelector('#qbImagePreviewImg');
+async function adminLoadStages() {
+  return adminArray(
+    await AdminAPI.getAdminStages(),
+    "stages"
+  );
+}
 
+async function adminLoadQuestions(stageId) {
+  const data = await AdminAPI.getAdminQuestions({
+    stage_id: stageId
+  });
 
-    const updatePreview = (src) => {
-      const cleanSrc = (src || '').trim();
-      if (cleanSrc) {
-        previewImg.src = cleanSrc;
-        previewBox.classList.remove('hidden');
-        clearBtn.classList.remove('hidden');
-      } else {
-        previewImg.src = '';
-        previewBox.classList.add('hidden');
-        clearBtn.classList.add('hidden');
+  return adminArray(data, "questions")
+    .filter(q => String(q.stage_id) === String(stageId))
+    .sort((a, b) =>
+      Number(a.sort_order || 0) -
+      Number(b.sort_order || 0)
+    );
+}
+
+async function adminLoadRoomDetails(roomId) {
+  return adminUnwrap(
+    await AdminAPI.getRoomDetails({
+      room_id: roomId
+    })
+  );
+}
+
+async function adminLoadParticipants(roomId) {
+  return adminArray(
+    await AdminAPI.getRoomParticipants({
+      room_id: roomId
+    }),
+    "participants"
+  );
+}
+
+function adminRoomSessions(details) {
+  if (Array.isArray(details?.sessions)) {
+    return details.sessions;
+  }
+
+  if (Array.isArray(details?.room_sessions)) {
+    return details.room_sessions;
+  }
+
+  if (details?.active_session) {
+    return [details.active_session];
+  }
+
+  return [];
+}
+
+function adminSessionRunning(session) {
+  return [
+    "ACTIVE",
+    "COUNTDOWN",
+    "PAUSED"
+  ].includes(adminStatus(session.session_status));
+}
+
+function adminRoomHasActiveSession(details) {
+  return adminRoomSessions(details).some(
+    adminSessionRunning
+  );
+}
+
+async function adminEnsureStageEditable(stageId) {
+  const rooms = await adminLoadRooms();
+
+  const related = rooms.filter(room =>
+    String(room.stage_id) === String(stageId)
+  );
+
+  for (const room of related) {
+    if (adminStatus(room.room_status) === "IN_PROGRESS") {
+      throw new Error(
+        "ไม่สามารถแก้ไขด่านหรือคำถามขณะมีกิจกรรมกำลังดำเนินอยู่"
+      );
+    }
+
+    if (adminStatus(room.room_status) === "OPEN") {
+      const details = await adminLoadRoomDetails(
+        room.room_id
+      );
+
+      if (adminRoomHasActiveSession(details)) {
+        throw new Error(
+          "ด่านนี้กำลังถูกใช้ในกิจกรรม"
+        );
       }
+    }
+  }
+}
+
+function adminChooseRoom(rooms) {
+  const room = rooms.find(
+    item => item.room_id === adminSelectedRoomId
+  ) || rooms[0];
+
+  adminSelectedRoomId = room?.room_id || null;
+
+  return room;
+}
+
+function adminChooseStage(stages) {
+  const stage = stages.find(
+    item => item.stage_id === adminSelectedStageId
+  ) || stages[0];
+
+  adminSelectedStageId = stage?.stage_id || null;
+
+  return stage;
+}
+
+function adminRoomSelector(rooms) {
+  const select = adminSelect(
+    rooms.map(room => ({
+      value: room.room_id,
+      label:
+        "PIN " + room.room_pin +
+        " — " + room.activity_name
+    })),
+    adminSelectedRoomId || ""
+  );
+
+  select.onchange = () => {
+    adminSelectedRoomId = select.value;
+    renderAdminTabContent();
+  };
+
+  return adminField("เลือกห้องอบรม", select);
+}
+
+function adminStageSelector(stages) {
+  const select = adminSelect(
+    stages.map(stage => ({
+      value: stage.stage_id,
+      label:
+        stage.stage_name +
+        (
+          adminStatus(stage.status) === "ACTIVE"
+            ? ""
+            : " (ปิดใช้งาน)"
+        )
+    })),
+    adminSelectedStageId || ""
+  );
+
+  select.onchange = () => {
+    adminSelectedStageId = select.value;
+    renderAdminTabContent();
+  };
+
+  return adminField("เลือกด่าน", select);
+}
+
+
+// ============================================================
+// 6. DASHBOARD OVERVIEW
+// ============================================================
+
+async function renderBackendAdminOverview(
+  container,
+  requestId
+) {
+  const data = adminUnwrap(
+    await AdminAPI.getDashboardOverview()
+  );
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const kpis = data?.kpis || {};
+
+  const grid = createAdminUIElement(
+    "div",
+    "grid grid-cols-2 lg:grid-cols-4 gap-3"
+  );
+
+  grid.append(
+    createAdminKPICard(
+      "ห้องอบรมทั้งหมด",
+      formatAdminNumber(kpis.total_rooms)
+    ),
+    createAdminKPICard(
+      "ผู้เล่นออนไลน์",
+      formatAdminNumber(kpis.active_players)
+    ),
+    createAdminKPICard(
+      "กิจกรรมที่เสร็จสิ้น",
+      formatAdminNumber(kpis.completed_sessions)
+    ),
+    createAdminKPICard(
+      "ผลต่างคะแนนเฉลี่ย",
+      formatAdminNumber(kpis.avg_score_gain, 2)
+    )
+  );
+
+  const shortcuts = adminActions();
+
+  shortcuts.append(
+    adminGreenButton(
+      "+ สร้างห้องอบรม",
+      () => openAdminDashboard("rooms")
+    ),
+    createAdminActionButton(
+      "ควบคุมกิจกรรม",
+      () => openAdminDashboard("activity")
+    ),
+    createAdminActionButton(
+      "จัดการคลังข้อสอบ",
+      () => openAdminDashboard("questions")
+    ),
+    adminGrayButton(
+      "รีเฟรช",
+      renderAdminTabContent
+    )
+  );
+
+  const logs = Array.isArray(data?.recent_logs)
+    ? data.recent_logs
+    : [];
+
+  container.replaceChildren(
+    adminHeading("Dashboard Overview"),
+    grid,
+    shortcuts,
+    adminHeading("กิจกรรมล่าสุด"),
+    adminTable(
+      ["วันเวลา", "Admin", "คำสั่ง", "รายละเอียด"],
+      logs.map(log => [
+        formatAdminDate(log.created_at),
+        log.admin_id,
+        log.action,
+        log.details
+      ])
+    )
+  );
+}
+
+
+// ============================================================
+// 7. GAME ROOM MANAGEMENT
+// ============================================================
+
+function adminRenderRoomEditor(
+  editor,
+  container,
+  requestId,
+  stages,
+  room = null
+) {
+  editor.replaceChildren();
+
+  const editing = Boolean(room);
+
+  const form = adminCard();
+
+  const pin = adminInput(
+    room?.room_pin || ""
+  );
+
+  pin.inputMode = "numeric";
+  pin.maxLength = 6;
+  pin.disabled = editing;
+
+  const name = adminInput(
+    room?.activity_name || ""
+  );
+
+  const description = adminTextarea(
+    room?.description || ""
+  );
+
+  const stage = adminSelect(
+    stages
+      .filter(item =>
+        adminStatus(item.status) === "ACTIVE" ||
+        item.stage_id === room?.stage_id
+      )
+      .map(item => ({
+        value: item.stage_id,
+        label: item.stage_name
+      })),
+    room?.stage_id || ""
+  );
+
+  stage.disabled = editing;
+
+  const date = adminInput(
+    room?.activity_date
+      ? String(room.activity_date).slice(0, 10)
+      : adminToday(),
+    "date"
+  );
+
+  const actions = adminActions();
+
+  if (!editing) {
+    actions.appendChild(
+      adminGrayButton("สุ่ม PIN", () => {
+        pin.value = String(
+          100000 + Math.floor(Math.random() * 900000)
+        );
+      })
+    );
+  }
+
+  actions.append(
+    adminGreenButton(
+      "บันทึกห้อง",
+      async () => {
+        const payload = {
+          activity_name: adminText(
+            name.value,
+            "ชื่อกิจกรรม",
+            200
+          ),
+          description: adminText(
+            description.value,
+            "รายละเอียด",
+            2000,
+            false
+          ),
+          activity_date: date.value
+        };
+
+        if (!payload.activity_date) {
+          throw new Error("กรุณาเลือกวันที่จัดกิจกรรม");
+        }
+
+        if (!editing) {
+          payload.room_pin = pin.value.trim();
+          payload.stage_id = stage.value;
+
+          if (!/^\d{4,6}$/.test(payload.room_pin)) {
+            throw new Error("PIN ต้องเป็นตัวเลข 4–6 หลัก");
+          }
+
+          if (!payload.stage_id) {
+            throw new Error("กรุณาเลือกด่าน");
+          }
+        }
+
+        await adminMutation(
+          container,
+          requestId,
+          async () => {
+            if (editing) {
+              const latest = await adminLoadRoomDetails(
+                room.room_id
+              );
+
+              if (adminRoomHasActiveSession(latest)) {
+                throw new Error(
+                  "ไม่สามารถแก้ไขห้องระหว่างกิจกรรม"
+                );
+              }
+
+              return AdminAPI.updateRoom({
+                ...payload,
+                room_id: room.room_id
+              });
+            }
+
+            const result = adminUnwrap(
+              await AdminAPI.createRoom(payload)
+            );
+
+            adminSelectedRoomId =
+              result?.room?.room_id ||
+              result?.room_id ||
+              adminSelectedRoomId;
+          }
+        );
+      }
+    ),
+    adminGrayButton("ยกเลิก", () => {
+      editor.replaceChildren();
+    })
+  );
+
+  form.append(
+    adminHeading(
+      editing ? "แก้ไขห้องอบรม" : "สร้างห้องอบรมใหม่"
+    ),
+    adminField("รหัสห้อง PIN", pin),
+    adminField("ชื่อกิจกรรม", name),
+    adminField("ด่าน", stage),
+    adminField("รายละเอียด", description),
+    adminField("วันที่จัดกิจกรรม", date),
+    actions
+  );
+
+  editor.appendChild(form);
+}
+
+async function renderBackendRoomManagement(
+  container,
+  requestId
+) {
+  const [rooms, stages] = await Promise.all([
+    adminLoadRooms(),
+    adminLoadStages()
+  ]);
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const editor = document.createElement("div");
+
+  const toolbar = adminActions();
+
+  toolbar.append(
+    adminGreenButton("+ สร้างห้อง", () => {
+      adminRenderRoomEditor(
+        editor,
+        container,
+        requestId,
+        stages
+      );
+    }),
+    adminGrayButton("รีเฟรช", renderAdminTabContent)
+  );
+
+  const list = createAdminUIElement(
+    "div",
+    "space-y-3"
+  );
+
+  rooms.forEach(room => {
+    const card = adminCard();
+
+    const actions = adminActions();
+
+    actions.append(
+      createAdminActionButton(
+        "ควบคุมกิจกรรม",
+        () => {
+          adminSelectedRoomId = room.room_id;
+          openAdminDashboard("activity");
+        }
+      ),
+      adminGrayButton(
+        "รายชื่อผู้เล่น",
+        () => {
+          adminSelectedRoomId = room.room_id;
+          openAdminDashboard("players");
+        }
+      ),
+      adminGrayButton("แก้ไข", () => {
+        adminRenderRoomEditor(
+          editor,
+          container,
+          requestId,
+          stages,
+          room
+        );
+      })
+    );
+
+    if (
+      ["OPEN", "IN_PROGRESS"].includes(
+        adminStatus(room.room_status)
+      )
+    ) {
+      actions.appendChild(
+        adminRedButton("ปิดห้อง", () =>
+          adminMutation(
+            container,
+            requestId,
+            async () => {
+              const details = await adminLoadRoomDetails(
+                room.room_id
+              );
+
+              if (adminRoomHasActiveSession(details)) {
+                throw new Error(
+                  "กรุณาจัดการกิจกรรมที่กำลังดำเนินอยู่ก่อนปิดห้อง"
+                );
+              }
+
+              return AdminAPI.closeRoom({
+                room_id: room.room_id
+              });
+            },
+            "ยืนยันการปิดห้อง PIN " + room.room_pin + "?"
+          )
+        )
+      );
+    }
+
+    card.append(
+      adminHeading(
+        "PIN " + room.room_pin + " — " + room.activity_name
+      ),
+      createAdminUIElement(
+        "p",
+        "text-sm text-slate-600",
+        room.description || ""
+      ),
+      createAdminUIElement(
+        "p",
+        "text-xs font-bold text-purple-800",
+        "สถานะ: " + room.room_status +
+        " | PRE: " + room.pretest_status +
+        " | POST: " + room.posttest_status
+      ),
+      actions
+    );
+
+    list.appendChild(card);
+  });
+
+  if (!rooms.length) {
+    list.appendChild(
+      createAdminNotice("ยังไม่มีห้องอบรม")
+    );
+  }
+
+  container.replaceChildren(
+    adminHeading("Game Room Management"),
+    toolbar,
+    editor,
+    list
+  );
+}
+
+
+// ============================================================
+// 8. ACTIVITY CONTROL
+// ============================================================
+
+async function renderBackendActivityControl(
+  container,
+  requestId
+) {
+  const rooms = await adminLoadRooms();
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const room = adminChooseRoom(rooms);
+
+  if (!room) {
+    container.replaceChildren(
+      createAdminNotice("กรุณาสร้างห้องอบรมก่อน")
+    );
+
+    return;
+  }
+
+  const [details, participants] = await Promise.all([
+    adminLoadRoomDetails(room.room_id),
+    adminLoadParticipants(room.room_id)
+  ]);
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const currentRoom = details?.room || room;
+
+  const sessions = adminRoomSessions(details);
+
+  const activeSessions = sessions.filter(
+    adminSessionRunning
+  );
+
+  const eligible = participants.filter(
+    p => adminStatus(p.eligibility_status) === "ELIGIBLE"
+  );
+
+  const online = eligible.filter(
+    p => adminStatus(p.connection_status) === "ONLINE"
+  );
+
+  const toolbar = adminActions();
+
+  toolbar.append(
+    adminGrayButton("รีเฟรชสถานะ", renderAdminTabContent),
+    adminGrayButton(
+      "รายชื่อผู้เล่น",
+      () => openAdminDashboard("players")
+    )
+  );
+
+  const sessionGrid = createAdminUIElement(
+    "div",
+    "grid grid-cols-1 md:grid-cols-2 gap-3"
+  );
+
+  ["PRE", "POST"].forEach(type => {
+    const card = adminCard();
+
+    const status = type === "PRE"
+      ? currentRoom.pretest_status
+      : currentRoom.posttest_status;
+
+    const start = adminGreenButton(
+      "เริ่ม " + type + "-TEST",
+      () => adminMutation(
+        container,
+        requestId,
+        async () => {
+          const latest = await adminLoadRoomDetails(
+            room.room_id
+          );
+
+          if (adminRoomHasActiveSession(latest)) {
+            throw new Error("มีกิจกรรมกำลังดำเนินอยู่");
+          }
+
+          return AdminAPI.startActivity({
+            room_id: room.room_id,
+            session_type: type
+          });
+        },
+        "ยืนยันเริ่ม " + type +
+          "-TEST ห้อง PIN " + room.room_pin + "?"
+      )
+    );
+
+    start.disabled =
+      activeSessions.length > 0 ||
+      !["OPEN", "IN_PROGRESS"].includes(
+        adminStatus(currentRoom.room_status)
+      ) ||
+      eligible.length === 0 ||
+      (
+        type === "POST" &&
+        adminStatus(currentRoom.pretest_status) !== "COMPLETED"
+      ) ||
+      adminStatus(status) === "COMPLETED";
+
+    card.append(
+      adminHeading(type + "-TEST"),
+      createAdminNotice("สถานะ: " + status),
+      start
+    );
+
+    sessionGrid.appendChild(card);
+  });
+
+  const sessionList = createAdminUIElement(
+    "div",
+    "space-y-3"
+  );
+
+  activeSessions.forEach(session => {
+    const card = adminCard();
+
+    const actions = adminActions();
+
+    const payload = {
+      room_id: room.room_id,
+      session_id: session.session_id
     };
 
-
-    fileInput.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      try {
-        const dataUrl = await compressImageToDataURL(file);
-        urlInput.value = dataUrl;
-        urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-        updatePreview(dataUrl);
-      } catch (err) {
-        alert('ไม่สามารถอัปโหลดรูปภาพได้ กรุณาลองใหม่อีกครั้ง');
-      }
-    });
-
-
-    urlInput.addEventListener('input', () => updatePreview(urlInput.value));
-
-
-    clearBtn.addEventListener('click', () => {
-      urlInput.value = '';
-      fileInput.value = '';
-      urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-      updatePreview('');
-    });
-
-
-    updatePreview(urlInput.value);
-  }
-
-
-  // ==================== ส่วนที่ 9: แยกหมวดหมู่ Leaderboard ตามแต่ละด่าน ====================
-  function renderCategorizedLeaderboard({
-    containerSelector,
-    storageKey = 'buu_quest_leaderboard',
-    stages = [
-      { id: 'ALL', label: '🏆 รวมทุกด่าน' },
-      { id: '1', label: 'ด่านที่ 1: OPAC Detective' },
-      { id: '2', label: 'ด่านที่ 2: Call Number' },
-      { id: '3', label: 'ด่านที่ 3: E-Resources' },
-      { id: '4', label: 'ด่านที่ 4: Library Services' }
-    ]
-  }) {
-    const container = document.querySelector(containerSelector);
-    if (!container) return;
-
-
-    let selectedStage = 'ALL';
-    let selectedMode = 'ALL';
-
-
-    async function getRecords() {
-      const response = await callAPI("getLeaderboard", {limit: 500});
-      const escapeHtml = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-      return response.data.map(r => ({
-        id: escapeHtml(r.leaderboard_id), playerName: escapeHtml(r.player_name),
-        stage: escapeHtml(String(r.stage_id).replace(/^STG_0?/, "")),
-        mode: escapeHtml(r.activity_type), score: Number(r.score), time: Number(r.duration)
-      }));
-    }
-    async function render() {
-      let allRecords;
-      try { allRecords = await getRecords(); }
-      catch (err) { container.textContent = "โหลดอันดับจากฐานข้อมูลไม่สำเร็จ: " + err.message; return; }
-
-
-      // กรองตามด่านและโหมด
-      const filtered = allRecords
-        .filter((item) => {
-          const itemStage = String(item.stage || item.stageId || '1');
-          const itemMode = String(item.mode || 'FREE');
-          const matchStage = selectedStage === 'ALL' || itemStage === selectedStage;
-          const matchMode = selectedMode === 'ALL' || itemMode === selectedMode;
-          return matchStage && matchMode;
-        })
-        .sort((a, b) => (b.score || 0) - (a.score || 0) || (a.time || 9999) - (b.time || 9999));
-
-
-      container.innerHTML = `
-        <div class="flex flex-col gap-3">
-          <!-- แถบเลือกหมวดหมู่ด่าน -->
-          <div class="flex flex-wrap items-center gap-1.5">
-            ${stages.map((st) => `
-              <button type="button" data-stage="${st.id}"
-                class="lb-stage-tab px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                  selectedStage === st.id
-                    ? 'bg-purple-700 text-white border-purple-800 shadow-sm'
-                    : 'bg-white text-purple-900 border-purple-200 hover:bg-purple-50'
-                }">
-                ${st.label}
-              </button>
-            `).join('')}
-          </div>
-
-
-          <!-- ตัวกรองโหมด + ปุ่มจัดการเฉพาะหมวด -->
-          <div class="flex flex-wrap items-center justify-between gap-2 bg-purple-50 p-2.5 rounded-xl border border-purple-200">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-purple-900">โหมด:</span>
-              <select id="lbModeFilter" class="text-xs font-semibold rounded-lg border border-purple-300 px-2.5 py-1 bg-white">
-                <option value="ALL" ${selectedMode === 'ALL' ? 'selected' : ''}>ทั้งหมด</option>
-                <option value="FREE" ${selectedMode === 'FREE' ? 'selected' : ''}>Free Play</option>
-                <option value="PRE" ${selectedMode === 'PRE' ? 'selected' : ''}>PRE-TEST</option>
-                <option value="POST" ${selectedMode === 'POST' ? 'selected' : ''}>POST-TEST</option>
-              </select>
-              <span class="text-xs text-slate-600 font-semibold">(${filtered.length} รายการ)</span>
-            </div>
-
-
-            <button type="button" id="lbClearCategoryBtn"
-              class="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm">
-              🗑️ ล้างอันดับเฉพาะหมวดที่เลือก
-            </button>
-          </div>
-
-
-          <!-- ตารางแสดงผล -->
-          <div class="overflow-x-auto border border-purple-200 rounded-xl bg-white">
-            <table class="w-full text-left text-xs">
-              <thead class="bg-purple-100 text-purple-950 font-bold">
-                <tr>
-                  <th class="p-2.5">อันดับ</th>
-                  <th class="p-2.5">ชื่อผู้เล่น</th>
-                  <th class="p-2.5">ด่าน</th>
-                  <th class="p-2.5">โหมด</th>
-                  <th class="p-2.5">คะแนน</th>
-                  <th class="p-2.5">เวลา</th>
-                  <th class="p-2.5 text-center">จัดการ</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-purple-100">
-                ${filtered.length === 0
-                  ? `<tr><td colspan="7" class="p-4 text-center text-slate-400 font-semibold">ยังไม่มีข้อมูลอันดับคะแนนในหมวดนี้</td></tr>`
-                  : filtered.map((row, idx) => `
-                    <tr class="hover:bg-purple-50/50">
-                      <td class="p-2.5 font-extrabold text-purple-800">#${idx + 1}</td>
-                      <td class="p-2.5 font-bold">${row.playerName || row.name || '-'}</td>
-                      <td class="p-2.5">ด่าน ${row.stage || row.stageId || 1}</td>
-                      <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">${row.mode || 'FREE'}</span></td>
-                      <td class="p-2.5 font-extrabold text-emerald-700">⭐ ${row.score ?? 0}</td>
-                      <td class="p-2.5">${row.timeText || row.time || '-'}</td>
-                      <td class="p-2.5 text-center">
-                        <button type="button" data-del-id="${row.id || ''}" data-del-name="${row.playerName || row.name || ''}"
-                          class="lb-del-row px-2 py-1 rounded bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold">
-                          ลบ
-                        </button>
-                      </td>
-                    </tr>
-                  `).join('')}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      `;
-
-
-      // Event: เปลี่ยนแท็บด่าน
-      container.querySelectorAll('.lb-stage-tab').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          selectedStage = btn.dataset.stage;
-          render();
-        });
-      });
-
-
-      // Event: เปลี่ยนโหมด
-      container.querySelector('#lbModeFilter')?.addEventListener('change', (e) => {
-        selectedMode = e.target.value;
-        render();
-      });
-
-
-      // Public read-only view until authenticated admin mutation routes are connected.
-      container.querySelector('#lbClearCategoryBtn')?.remove();
-      container.querySelectorAll('.lb-del-row').forEach(btn => btn.remove());
+    if (adminStatus(session.session_status) === "ACTIVE") {
+      actions.appendChild(
+        adminGrayButton("พักกิจกรรม", () =>
+          adminMutation(
+            container,
+            requestId,
+            () => AdminAPI.pauseActivity(payload),
+            "ต้องการพักกิจกรรมหรือไม่?"
+          )
+        )
+      );
     }
 
+    if (adminStatus(session.session_status) === "PAUSED") {
+      actions.appendChild(
+        adminGreenButton("ดำเนินกิจกรรมต่อ", () =>
+          adminMutation(
+            container,
+            requestId,
+            () => AdminAPI.resumeActivity(payload)
+          )
+        )
+      );
+    }
 
-    render();
-    return { refresh: render };
-  }
+    actions.appendChild(
+      adminRedButton("ยกเลิกกิจกรรม", () =>
+        adminMutation(
+          container,
+          requestId,
+          () => AdminAPI.cancelActivity(payload),
+          "ยืนยันการยกเลิกกิจกรรมนี้?"
+        )
+      )
+    );
 
+    card.append(
+      adminHeading(
+        session.session_type + " — " + session.session_status
+      ),
+      createAdminUIElement(
+        "p",
+        "text-xs text-slate-500",
+        "Session ID: " + session.session_id
+      ),
+      actions
+    );
 
-  window.AdminEnhancements = {
-    setupQuestionImageUploader,
-    renderCategorizedLeaderboard
-  };
-})(window);
-
-
-
-
-  /* =========================================================================
-     16. ADMIN DASHBOARD SYSTEM — ALL 10 REQUIRED MENUS
-     ========================================================================= */
-  let adminLeaderboardStage = "ALL";
-  let activeAdminTab = "overview";
-  let adminSelectedRoomId = Store.getRooms()[0]?.room_id || null;
-  let adminSelectedStageId = Store.getStages()[0]?.id || "stage_1";
-
-  document.getElementById("btnOpenAdmin").addEventListener("click", () => {
-    document.getElementById("adminPasswordInput").value = "";
-    document.getElementById("adminLoginError").classList.add("hidden");
-    document.getElementById("adminLoginModal").classList.remove("hidden");
-    setTimeout(() => document.getElementById("adminPasswordInput").focus(), 50);
+    sessionList.appendChild(card);
   });
 
-  document
-    .getElementById("btnCancelAdminLogin")
-    .addEventListener("click", () => {
-      document.getElementById("adminLoginModal").classList.add("hidden");
-    });
+  container.replaceChildren(
+    adminHeading("Activity Control"),
+    adminRoomSelector(rooms),
+    toolbar,
+    createAdminNotice(
+      "ผู้มีสิทธิ์ " + eligible.length +
+      " คน | ออนไลน์ " + online.length + " คน"
+    ),
+    sessionGrid,
+    sessionList,
+    adminHeading("ผู้เข้าร่วมกิจกรรม"),
+    adminTable(
+      ["ชื่อผู้เล่น", "การเชื่อมต่อ", "สิทธิ์"],
+      participants.map(p => [
+        p.player_name,
+        p.connection_status,
+        p.eligibility_status
+      ])
+    )
+  );
+}
 
-  function attemptAdminLogin() {
-    const pwd = document.getElementById("adminPasswordInput").value;
-    if (pwd === "Libbuu70") {
-      document.getElementById("adminLoginModal").classList.add("hidden");
-      openAdminDashboard("overview");
-    } else {
-      document.getElementById("adminLoginError").classList.remove("hidden");
-    }
+
+// ============================================================
+// 9. PARTICIPANT MANAGEMENT
+// ============================================================
+
+async function renderBackendParticipantManagement(
+  container,
+  requestId
+) {
+  const rooms = await adminLoadRooms();
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const room = adminChooseRoom(rooms);
+
+  if (!room) {
+    container.replaceChildren(
+      createAdminNotice("ยังไม่มีห้องอบรม")
+    );
+
+    return;
   }
 
-  document
-    .getElementById("btnSubmitAdminLogin")
-    .addEventListener("click", attemptAdminLogin);
-  document
-    .getElementById("adminPasswordInput")
-    .addEventListener("keydown", (e) => {
-      if (e.key === "Enter") attemptAdminLogin();
+  const participants = await adminLoadParticipants(
+    room.room_id
+  );
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const search = adminInput("", "search");
+  search.placeholder = "ค้นหาชื่อผู้เล่น";
+
+  const status = adminSelect([
+    { value: "ALL", label: "ทุกสถานะ" },
+    { value: "ONLINE", label: "ออนไลน์" },
+    { value: "OFFLINE", label: "ออฟไลน์" },
+    { value: "DISQUALIFIED", label: "ถูกตัดสิทธิ์" }
+  ]);
+
+  const tableArea = document.createElement("div");
+
+  function renderList() {
+    const keyword = search.value.trim().toLowerCase();
+
+    const filtered = participants.filter(p => {
+      const matchName = String(p.player_name || "")
+        .toLowerCase()
+        .includes(keyword);
+
+      const matchStatus =
+        status.value === "ALL" ||
+        adminStatus(p.connection_status) === status.value ||
+        adminStatus(p.eligibility_status) === status.value;
+
+      return matchName && matchStatus;
     });
 
-  function openAdminDashboard(tab = "overview") {
-    activeAdminTab = tab;
-    updateAdminNavStyles();
-    renderAdminTabContent();
-    document.getElementById("adminDashboardModal").classList.remove("hidden");
-  }
+    tableArea.replaceChildren(
+      adminTable(
+        [
+          "ชื่อผู้เล่น",
+          "การเชื่อมต่อ",
+          "สิทธิ์",
+          "บัญชี",
+          "จัดการ"
+        ],
+        filtered.map(p => {
+          const action = adminRedButton(
+            "ตัดสิทธิ์",
+            () => adminMutation(
+              container,
+              requestId,
+              async () => {
+                const latest = await adminLoadParticipants(
+                  room.room_id
+                );
 
-  document
-    .getElementById("btnCloseAdminDashboard")
-    .addEventListener("click", () => {
-      document.getElementById("adminDashboardModal").classList.add("hidden");
-      populateStartStageDropdown();
-      validateStartInputs();
-      refreshLobbyUI();
-    });
+                const target = latest.find(item =>
+                  item.participant_id === p.participant_id
+                );
 
-  document.querySelectorAll(".admin-nav-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      activeAdminTab = btn.dataset.adminTab;
-      updateAdminNavStyles();
-      renderAdminTabContent();
-    });
-  });
+                if (!target) {
+                  throw new Error("ไม่พบผู้เล่นในห้องนี้");
+                }
 
-  function updateAdminNavStyles() {
-    document.querySelectorAll(".admin-nav-btn").forEach((btn) => {
-      if (btn.dataset.adminTab === activeAdminTab) {
-        btn.className =
-          "admin-nav-btn text-left px-3 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold bg-purple-700 text-white shadow whitespace-nowrap";
-      } else {
-        btn.className =
-          "admin-nav-btn text-left px-3 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-slate-700 hover:bg-purple-50 whitespace-nowrap";
-      }
-    });
-  }
+                if (
+                  adminStatus(target.eligibility_status) ===
+                  "DISQUALIFIED"
+                ) {
+                  throw new Error("ผู้เล่นถูกตัดสิทธิ์แล้ว");
+                }
 
-  function renderAdminTabContent() {
-    const container = document.getElementById("adminTabContent");
-    const rooms = Store.getRooms();
-    const participants = Store.getParticipants();
-    const attempts = Store.getAttempts();
-    const stages = Store.getStages();
-    const reviews = Store.getReviews();
-
-    if (!adminSelectedRoomId && rooms.length > 0)
-      adminSelectedRoomId = rooms[0].room_id;
-    if (!adminSelectedStageId && stages.length > 0)
-      adminSelectedStageId = stages[0].id;
-
-    /* -------------------- MENU 1: DASHBOARD OVERVIEW -------------------- */
-    if (activeAdminTab === "overview") {
-      const preAttempts = attempts.filter((a) => a.activityType === "PRE");
-      const postAttempts = attempts.filter((a) => a.activityType === "POST");
-      const allScores = [...attempts, ...Store.getLeaderboard()];
-      const avgScore = allScores.length
-        ? (
-            allScores.reduce((sum, x) => sum + Number(x.stars || 0), 0) /
-            allScores.length
-          ).toFixed(1)
-        : "0.0";
-
-      container.innerHTML = `
-        <h3 class="text-xl font-extrabold text-purple-950 mb-4">📊 ภาพรวมระบบ (Dashboard Overview)</h3>
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-          <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 shadow-sm">
-            <div class="text-xs font-bold text-slate-500">จำนวนห้องอบรมทั้งหมด</div>
-            <div class="text-3xl font-extrabold text-purple-800 mt-1">${rooms.length}</div>
-          </div>
-          <div class="bg-white border-2 border-sky-200 rounded-2xl p-4 shadow-sm">
-            <div class="text-xs font-bold text-slate-500">ผู้เข้าร่วมในห้องอบรม</div>
-            <div class="text-3xl font-extrabold text-sky-700 mt-1">${participants.length}</div>
-          </div>
-          <div class="bg-white border-2 border-amber-200 rounded-2xl p-4 shadow-sm">
-            <div class="text-xs font-bold text-slate-500">คะแนนเฉลี่ยรวม</div>
-            <div class="text-3xl font-extrabold text-amber-600 mt-1">⭐ ${avgScore}</div>
-          </div>
-          <div class="bg-white border-2 border-indigo-200 rounded-2xl p-4 shadow-sm">
-            <div class="text-xs font-bold text-slate-500">ทำ PRE-TEST แล้ว</div>
-            <div class="text-3xl font-extrabold text-indigo-700 mt-1">${preAttempts.length} คน</div>
-          </div>
-          <div class="bg-white border-2 border-emerald-200 rounded-2xl p-4 shadow-sm">
-            <div class="text-xs font-bold text-slate-500">ทำ POST-TEST แล้ว</div>
-            <div class="text-3xl font-extrabold text-emerald-700 mt-1">${postAttempts.length} คน</div>
-          </div>
-          <div class="bg-white border-2 border-pink-200 rounded-2xl p-4 shadow-sm">
-            <div class="text-xs font-bold text-slate-500">จำนวนรีวิวความพึงพอใจ</div>
-            <div class="text-3xl font-extrabold text-pink-600 mt-1">${reviews.length} รายการ</div>
-          </div>
-        </div>
-
-        <div class="mt-6 bg-white border-2 border-purple-200 rounded-2xl p-4">
-          <h4 class="font-extrabold text-purple-950 mb-2">🚀 ทางลัดการเริ่มกิจกรรมอบรม</h4>
-          <p class="text-xs text-slate-600 mb-3">
-            คุณสามารถใช้ห้องทดสอบเริ่มต้น <strong>PIN: 1234</strong> หรือสร้างห้องใหม่ในเมนู <strong>Game Room Management</strong> จากนั้นไปที่เมนู <strong>Activity Control</strong> เพื่อกดเริ่มรอบ PRE-TEST หรือ POST-TEST
-          </p>
-          <div class="flex flex-wrap gap-2">
-            <button id="ovGoRooms" class="px-4 py-2 rounded-xl bg-purple-700 text-white text-xs font-extrabold">+ สร้าง / จัดการห้องอบรม</button>
-            <button id="ovGoActivity" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">🎮 ไปที่แผงควบคุมเริ่มกิจกรรม</button>
-          </div>
-        </div>
-      `;
-      document.getElementById("ovGoRooms").onclick = () => {
-        activeAdminTab = "rooms";
-        updateAdminNavStyles();
-        renderAdminTabContent();
-      };
-      document.getElementById("ovGoActivity").onclick = () => {
-        activeAdminTab = "activity";
-        updateAdminNavStyles();
-        renderAdminTabContent();
-      };
-    } else if (activeAdminTab === "rooms") {
-
-    /* -------------------- MENU 2: GAME ROOM MANAGEMENT -------------------- */
-      container.innerHTML = `
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h3 class="text-xl font-extrabold text-purple-950">🏫 จัดการห้องอบรม (Game Room Management)</h3>
-        </div>
-
-        <div class="bg-white border-2 border-purple-300 rounded-2xl p-4 mb-5 shadow-sm">
-          <h4 class="font-extrabold text-sm text-purple-900 mb-3">+ สร้างห้องอบรมใหม่</h4>
-          <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <div class="sm:col-span-3">
-              <label class="text-xs font-bold text-slate-700">รหัสห้อง (4-6 หลัก)</label>
-              <div class="flex gap-1 mt-1">
-                <input id="newRoomPin" type="text" inputmode="numeric" maxlength="6" placeholder="เช่น 2569" class="w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-extrabold" />
-                <button id="btnGenRandomPin" type="button" class="px-2.5 py-2 rounded-xl bg-amber-300 text-purple-950 text-xs font-extrabold" title="สุ่มรหัสอัตโนมัติ">🎲</button>
-              </div>
-            </div>
-            <div class="sm:col-span-5">
-              <label class="text-xs font-bold text-slate-700">ชื่อกิจกรรมอบรม</label>
-              <input id="newRoomTitle" type="text" placeholder="เช่น อบรมการสืบค้นฐานข้อมูลวิจัย" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold" />
-            </div>
-            <div class="sm:col-span-4">
-              <label class="text-xs font-bold text-slate-700">เลือกด่านที่ใช้</label>
-              <select id="newRoomStage" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold bg-white">
-                ${stages.map((s) => `<option value="${s.id}">${s.name}</option>`).join("")}
-              </select>
-            </div>
-            <div class="sm:col-span-8">
-              <label class="text-xs font-bold text-slate-700">รายละเอียดกิจกรรม</label>
-              <input id="newRoomDesc" type="text" placeholder="รายละเอียดเพิ่มเติม (ไม่บังคับ)" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm" />
-            </div>
-            <div class="sm:col-span-4">
-              <label class="text-xs font-bold text-slate-700">วันที่จัดกิจกรรม</label>
-              <input id="newRoomDate" type="date" value="${new Date().toISOString().slice(0, 10)}" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold" />
-            </div>
-          </div>
-          <p id="roomCreateError" class="hidden text-xs font-bold text-rose-600 mt-2"></p>
-          <div class="mt-3 flex justify-end">
-            <button id="btnCreateRoom" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow">
-              สร้างห้องอบรม
-            </button>
-          </div>
-        </div>
-
-        <div class="flex flex-col gap-3">
-          ${rooms
-            .map((r) => {
-              const st = stages.find((s) => s.id === r.stageId);
-              const rParts = participants.filter(
-                (p) => p.room_id === r.room_id,
-              );
-              return `
-              <div class="bg-white border-2 ${r.isOpen ? "border-purple-200" : "border-slate-300 opacity-75"} rounded-2xl p-4 shadow-sm">
-                <div class="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div class="flex items-center gap-2">
-                      <span class="px-3 py-0.5 rounded-full bg-purple-800 text-white text-xs font-extrabold tracking-wider">PIN: ${r.pin}</span>
-                      <span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${r.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}">
-                        ${r.isOpen ? "เปิดห้องอยู่" : "ปิดห้องแล้ว"}
-                      </span>
-                      <span class="text-xs font-bold text-slate-500">👥 ${rParts.length} คน</span>
-                    </div>
-                    <h4 class="font-extrabold text-base text-purple-950 mt-1">${r.title}</h4>
-                    <p class="text-xs text-slate-600">ด่าน: <strong>${st ? st.name : r.stageId}</strong> • วันที่จัด: ${r.eventDate || r.createdAt}</p>
-                    <div class="mt-1.5 flex gap-2 text-[11px] font-bold">
-                      <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">PRE-TEST: ${r.preStatus}</span>
-                      <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">POST-TEST: ${r.postStatus}</span>
-                    </div>
-                  </div>
-                  <div class="flex flex-wrap gap-1.5">
-                    <button data-room-act="control" data-id="${r.room_id}" class="px-3 py-1.5 rounded-xl bg-purple-700 text-white text-xs font-bold">🎮 ควบคุมรอบ</button>
-                    <button data-room-act="toggle" data-id="r.roomid"class="px-3py-1.5rounded-xlbg-amber-200text-amber-950text-xsfont-bold">{r.isOpen ? "ปิดห้อง" : "เปิดห้อง"}</button>
-                    <button data-room-act="delete" data-id="${r.room_id}" class="px-3 py-1.5 rounded-xl bg-rose-100 text-rose-800 text-xs font-bold">ลบ</button>
-                  </div>
-                </div>
-              </div>
-            `;
-            })
-            .join("")}
-        </div>
-      `;
-
-      document.getElementById("btnGenRandomPin").onclick = () => {
-        let pin;
-        do {
-          pin = String(Math.floor(1000 + Math.random() * 9000));
-        } while (Store.findRoomByPin(pin));
-        document.getElementById("newRoomPin").value = pin;
-      };
-
-      document.getElementById("btnCreateRoom").onclick = () => {
-        const pin = document.getElementById("newRoomPin").value.trim();
-        const title = document.getElementById("newRoomTitle").value.trim();
-        const stageId = document.getElementById("newRoomStage").value;
-        const description = document.getElementById("newRoomDesc").value.trim();
-        const eventDate = document.getElementById("newRoomDate").value;
-        const errEl = document.getElementById("roomCreateError");
-
-        if (!/^\d{4,6}$/.test(pin)) {
-          errEl.textContent = "รหัสห้องต้องเป็นตัวเลข 4-6 หลักเท่านั้น";
-          errEl.classList.remove("hidden");
-          return;
-        }
-        if (Store.findRoomByPin(pin)) {
-          errEl.textContent =
-            "รหัสห้องนี้ซ้ำกับห้องที่มีอยู่แล้ว กรุณาใช้รหัสอื่น";
-          errEl.classList.remove("hidden");
-          return;
-        }
-        if (!title) {
-          errEl.textContent = "กรุณากรอกชื่อกิจกรรมอบรม";
-          errEl.classList.remove("hidden");
-          return;
-        }
-
-        const updated = Store.getRooms();
-        const newRoom = {
-          room_id: "room_" + Date.now(),
-          pin,
-          title,
-          description,
-          stageId,
-          isOpen: true,
-          preStatus: "READY",
-          postStatus: "LOCKED",
-          createdAt: new Date().toISOString().slice(0, 10),
-          eventDate,
-        };
-        updated.unshift(newRoom);
-        Store.saveRooms(updated);
-        adminSelectedRoomId = newRoom.room_id;
-        renderAdminTabContent();
-      };
-
-      container.querySelectorAll("[data-room-act]").forEach((btn) => {
-        btn.onclick = () => {
-          const id = btn.dataset.id;
-          const act = btn.dataset.roomAct;
-          const list = Store.getRooms();
-          const idx = list.findIndex((x) => x.room_id === id);
-          if (idx < 0) return;
-
-          if (act === "control") {
-            adminSelectedRoomId = id;
-            activeAdminTab = "activity";
-            updateAdminNavStyles();
-            renderAdminTabContent();
-          } else if (act === "toggle") {
-            list[idx].isOpen = !list[idx].isOpen;
-            Store.saveRooms(list);
-            renderAdminTabContent();
-          } else if (act === "delete") {
-            showCustomConfirm({
-              title: "ยืนยันการลบห้องอบรม",
-              message: `ต้องการลบห้อง PIN list[idx].pin({list[idx].title}) ใช่หรือไม่?`,
-              onConfirm: () => {
-                list.splice(idx, 1);
-                Store.saveRooms(list);
-                renderAdminTabContent();
+                return AdminAPI.disqualifyParticipant({
+                  room_id: room.room_id,
+                  participant_id: p.participant_id
+                });
               },
+              "ยืนยันตัดสิทธิ์ " + p.player_name + "?"
+            )
+          );
+
+          action.disabled =
+            adminStatus(p.eligibility_status) === "DISQUALIFIED";
+
+          return [
+            p.player_name,
+            p.connection_status,
+            p.eligibility_status,
+            p.account_id ? "เชื่อมบัญชีแล้ว" : "ไม่พบ Account ID",
+            action
+          ];
+        })
+      )
+    );
+  }
+
+  search.oninput = renderList;
+  status.onchange = renderList;
+
+  container.replaceChildren(
+    adminHeading("Participant Management"),
+    adminRoomSelector(rooms),
+    adminGrayButton("รีเฟรช", renderAdminTabContent),
+    createAdminNotice(
+      "ผู้เข้าร่วมทั้งหมด " + participants.length + " คน"
+    ),
+    adminField("ค้นหา", search),
+    adminField("กรองสถานะ", status),
+    tableArea
+  );
+
+  renderList();
+}
+
+
+// ============================================================
+// 10. STAGE MANAGEMENT
+// ============================================================
+
+function adminRenderStageEditor(
+  editor,
+  container,
+  requestId,
+  stage = null
+) {
+  editor.replaceChildren();
+
+  const editing = Boolean(stage);
+
+  const card = adminCard();
+
+  const name = adminInput(stage?.stage_name || "");
+  const description = adminTextarea(stage?.description || "");
+
+  const themes = [
+    "opac",
+    "explorer",
+    "haunted",
+    "master",
+    "pastel-lavender",
+    "mint-sky",
+    "peach-cream",
+    "royal-twilight"
+  ];
+
+  if (stage?.theme && !themes.includes(stage.theme)) {
+    themes.push(stage.theme);
+  }
+
+  const theme = adminSelect(
+    themes.map(value => ({
+      value,
+      label: value
+    })),
+    stage?.theme || "explorer"
+  );
+
+  const background = adminInput(
+    stage?.background || "",
+    "url"
+  );
+
+  const character = adminInput(
+    stage?.character_image || "",
+    "url"
+  );
+
+  const limit = adminInput(
+    stage?.question_limit ?? 10,
+    "number"
+  );
+
+  limit.min = "1";
+  limit.max = "100";
+  limit.step = "1";
+
+  const status = adminSelect(
+    [
+      { value: "ACTIVE", label: "เปิดใช้งาน" },
+      { value: "INACTIVE", label: "ปิดใช้งาน" }
+    ],
+    editing
+      ? adminStatus(stage.status)
+      : "INACTIVE"
+  );
+
+  status.disabled = !editing;
+
+  const actions = adminActions();
+
+  actions.append(
+    adminGreenButton("บันทึกด่าน", async () => {
+      const payload = {
+        stage_name: adminText(
+          name.value,
+          "ชื่อด่าน",
+          200
+        ),
+        description: adminText(
+          description.value,
+          "รายละเอียด",
+          2000,
+          false
+        ),
+        theme: theme.value,
+        background: adminImageURL(background.value),
+        character_image: adminImageURL(character.value),
+        question_limit: adminInteger(
+          limit.value,
+          "จำนวนคำถาม",
+          1,
+          100
+        ),
+        status: editing ? status.value : "INACTIVE"
+      };
+
+      await adminMutation(
+        container,
+        requestId,
+        async () => {
+          if (editing) {
+            await adminEnsureStageEditable(stage.stage_id);
+
+            if (payload.status === "ACTIVE") {
+              const questions = await adminLoadQuestions(
+                stage.stage_id
+              );
+
+              const active = questions.filter(
+                q => adminIsTrue(q.is_active)
+              );
+
+              if (active.length < payload.question_limit) {
+                throw new Error(
+                  "จำนวนคำถามที่เปิดใช้งานไม่เพียงพอ"
+                );
+              }
+            }
+
+            return AdminAPI.updateStage({
+              ...payload,
+              stage_id: stage.stage_id
             });
           }
-        };
-      });
-    } else if (activeAdminTab === "activity") {
 
-    /* -------------------- MENU 3: ACTIVITY CONTROL -------------------- */
-      const room =
-        rooms.find((r) => r.room_id === adminSelectedRoomId) || rooms[0];
-      if (!room) {
-        container.innerHTML = `<p class="text-sm font-bold text-slate-600">ยังไม่มีห้องอบรม กรุณาสร้างห้องก่อน</p>`;
+          return AdminAPI.createStage(payload);
+        }
+      );
+    }),
+    adminGrayButton("ยกเลิก", () => {
+      editor.replaceChildren();
+    })
+  );
+
+  card.append(
+    adminHeading(editing ? "แก้ไขด่าน" : "เพิ่มด่าน"),
+    adminField("ชื่อด่าน", name),
+    adminField("รายละเอียด", description),
+    adminField("ธีม", theme),
+    adminField("URL ฉากหลัง", background),
+    adminField("URL ตัวละคร", character),
+    adminField("จำนวนคำถามต่อเกม", limit),
+    adminField("สถานะ", status),
+    actions
+  );
+
+  editor.appendChild(card);
+}
+
+async function renderBackendStageManagement(
+  container,
+  requestId
+) {
+  const stages = await adminLoadStages();
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const editor = document.createElement("div");
+
+  const toolbar = adminActions();
+
+  toolbar.append(
+    adminGreenButton("+ เพิ่มด่าน", () => {
+      adminRenderStageEditor(
+        editor,
+        container,
+        requestId
+      );
+    }),
+    adminGrayButton("รีเฟรช", renderAdminTabContent)
+  );
+
+  const list = createAdminUIElement("div", "space-y-3");
+
+  stages.forEach(stage => {
+    const card = adminCard();
+
+    const actions = adminActions();
+
+    actions.append(
+      createAdminActionButton(
+        "คลังข้อสอบ",
+        () => {
+          adminSelectedStageId = stage.stage_id;
+          openAdminDashboard("questions");
+        }
+      ),
+      adminGrayButton("แก้ไขด่าน", () => {
+        adminRenderStageEditor(
+          editor,
+          container,
+          requestId,
+          stage
+        );
+      })
+    );
+
+    card.append(
+      adminHeading(stage.stage_name),
+      createAdminUIElement(
+        "p",
+        "text-sm text-slate-600",
+        stage.description || ""
+      ),
+      createAdminUIElement(
+        "p",
+        "text-xs font-bold text-purple-800",
+        "สถานะ: " + stage.status +
+        " | ธีม: " + stage.theme +
+        " | คำถามต่อเกม: " + stage.question_limit
+      ),
+      createAdminUIElement(
+        "p",
+        "text-xs text-slate-500",
+        "คำถามที่เปิดใช้งาน: " +
+          (stage.active_question_count ?? "-") +
+        " / " + (stage.question_count ?? "-")
+      ),
+      actions
+    );
+
+    const image = adminImagePreview(stage.background);
+
+    if (image) card.appendChild(image);
+
+    list.appendChild(card);
+  });
+
+  if (!stages.length) {
+    list.appendChild(
+      createAdminNotice("ยังไม่มีด่าน")
+    );
+  }
+
+  container.replaceChildren(
+    adminHeading("Stage Management"),
+    toolbar,
+    editor,
+    list
+  );
+}
+
+
+// ============================================================
+// 11. QUESTION BANK VALIDATION
+// ============================================================
+
+function adminValidateQuestion(raw) {
+  const options = [
+    raw.option_a,
+    raw.option_b,
+    raw.option_c,
+    raw.option_d
+  ].map((value, index) =>
+    adminText(
+      value,
+      "ตัวเลือก " + ["A", "B", "C", "D"][index],
+      1000
+    )
+  );
+
+  const normalized = options.map(value =>
+    value.normalize("NFKC").toLowerCase()
+  );
+
+  if (new Set(normalized).size !== 4) {
+    throw new Error("ตัวเลือกคำตอบต้องไม่ซ้ำกัน");
+  }
+
+  const correct = adminStatus(raw.correct_answer);
+
+  if (!["A", "B", "C", "D"].includes(correct)) {
+    throw new Error("กรุณาเลือกคำตอบที่ถูกต้อง");
+  }
+
+  if (!raw.stage_id) {
+    throw new Error("ไม่พบ Stage ID");
+  }
+
+  return {
+    stage_id: String(raw.stage_id),
+
+    question_text: adminText(
+      raw.question_text,
+      "คำถาม",
+      2000
+    ),
+
+    option_a: options[0],
+    option_b: options[1],
+    option_c: options[2],
+    option_d: options[3],
+
+    correct_answer: correct,
+
+    explanation: adminText(
+      raw.explanation,
+      "คำอธิบาย",
+      3000,
+      false
+    ),
+
+    score: adminInteger(
+      raw.score,
+      "คะแนน",
+      1,
+      10000
+    ),
+
+    image_url: adminImageURL(raw.image_url),
+
+    sort_order: adminInteger(
+      raw.sort_order,
+      "ลำดับคำถาม",
+      1,
+      100000
+    ),
+
+    is_active: adminIsTrue(raw.is_active)
+  };
+}
+
+
+// ============================================================
+// 12. QUESTION EDITOR
+// ============================================================
+
+function adminRenderQuestionEditor(
+  editor,
+  container,
+  requestId,
+  stage,
+  questions,
+  question = null
+) {
+  if (AdminState.busy) return;
+
+  if (
+    editor.childElementCount &&
+    !window.confirm("ยกเลิกข้อมูลที่ยังไม่ได้บันทึกหรือไม่?")
+  ) {
+    return;
+  }
+
+  editor.replaceChildren();
+
+  const editing = Boolean(question);
+
+  const card = adminCard();
+
+  const text = adminTextarea(
+    question?.question_text || ""
+  );
+
+  text.maxLength = 2000;
+
+  const optionA = adminInput(question?.option_a || "");
+  const optionB = adminInput(question?.option_b || "");
+  const optionC = adminInput(question?.option_c || "");
+  const optionD = adminInput(question?.option_d || "");
+
+  const correct = adminSelect(
+    [
+      { value: "", label: "-- เลือกเฉลย --" },
+      { value: "A", label: "ตัวเลือก A" },
+      { value: "B", label: "ตัวเลือก B" },
+      { value: "C", label: "ตัวเลือก C" },
+      { value: "D", label: "ตัวเลือก D" }
+    ],
+    adminStatus(question?.correct_answer)
+  );
+
+  const explanation = adminTextarea(
+    question?.explanation || ""
+  );
+
+  const score = adminInput(
+    question?.score ?? 100,
+    "number"
+  );
+
+  score.min = "1";
+  score.max = "10000";
+
+  const maxOrder = questions.reduce(
+    (max, q) =>
+      Math.max(max, Number(q.sort_order) || 0),
+    0
+  );
+
+  const order = adminInput(
+    question?.sort_order ?? maxOrder + 1,
+    "number"
+  );
+
+  order.min = "1";
+  order.max = "100000";
+
+  const status = adminSelect(
+    [
+      { value: "TRUE", label: "เปิดใช้งาน" },
+      { value: "FALSE", label: "ปิดใช้งาน" }
+    ],
+    editing
+      ? String(adminIsTrue(question.is_active)).toUpperCase()
+      : "TRUE"
+  );
+
+  const imageURL = adminInput(
+    question?.image_url || "",
+    "url"
+  );
+
+  imageURL.placeholder = "https://...";
+
+  const preview = document.createElement("div");
+
+  function updatePreview() {
+    preview.replaceChildren();
+
+    const image = adminImagePreview(imageURL.value);
+
+    if (image) preview.appendChild(image);
+  }
+
+  imageURL.onchange = updatePreview;
+
+  updatePreview();
+
+  const optionsGrid = createAdminUIElement(
+    "div",
+    "grid grid-cols-1 md:grid-cols-2 gap-3"
+  );
+
+  optionsGrid.append(
+    adminField("ตัวเลือก A", optionA),
+    adminField("ตัวเลือก B", optionB),
+    adminField("ตัวเลือก C", optionC),
+    adminField("ตัวเลือก D", optionD)
+  );
+
+  const settingsGrid = createAdminUIElement(
+    "div",
+    "grid grid-cols-1 md:grid-cols-3 gap-3"
+  );
+
+  settingsGrid.append(
+    adminField("คะแนน", score),
+    adminField("ลำดับ", order),
+    adminField("สถานะ", status)
+  );
+
+  const actions = adminActions();
+
+  actions.append(
+    adminGreenButton(
+      editing ? "บันทึกการแก้ไข" : "เพิ่มคำถาม",
+      async () => {
+        const payload = adminValidateQuestion({
+          stage_id: stage.stage_id,
+          question_text: text.value,
+          option_a: optionA.value,
+          option_b: optionB.value,
+          option_c: optionC.value,
+          option_d: optionD.value,
+          correct_answer: correct.value,
+          explanation: explanation.value,
+          score: score.value,
+          image_url: imageURL.value,
+          sort_order: order.value,
+          is_active: status.value === "TRUE"
+        });
+
+        await adminMutation(
+          container,
+          requestId,
+          async () => {
+            await adminEnsureStageEditable(stage.stage_id);
+
+            if (editing) {
+              return AdminAPI.updateQuestion({
+                ...payload,
+                question_id: question.question_id
+              });
+            }
+
+            return AdminAPI.addQuestion(payload);
+          }
+        );
+      }
+    ),
+    adminGrayButton("ยกเลิก", () => {
+      editor.replaceChildren();
+    })
+  );
+
+  card.append(
+    adminHeading(
+      editing ? "แก้ไขคำถาม" : "เพิ่มคำถามใหม่"
+    ),
+    createAdminNotice("ด่าน: " + stage.stage_name),
+    adminField("โจทย์คำถาม", text),
+    optionsGrid,
+    adminField("คำตอบที่ถูกต้อง", correct),
+    adminField("คำอธิบายเฉลย", explanation),
+    settingsGrid,
+    adminField("URL รูปภาพ", imageURL),
+    preview,
+    actions
+  );
+
+  editor.appendChild(card);
+
+  editor.scrollIntoView({
+    behavior: "smooth",
+    block: "nearest"
+  });
+}
+
+
+// ============================================================
+// 13. QUESTION BANK MANAGEMENT
+// ============================================================
+
+async function renderBackendAdminQuestions(
+  container,
+  requestId
+) {
+  const stages = await adminLoadStages();
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const stage = adminChooseStage(stages);
+
+  if (!stage) {
+    container.replaceChildren(
+      createAdminNotice("กรุณาสร้างด่านก่อนเพิ่มคำถาม")
+    );
+
+    return;
+  }
+
+  const questions = await adminLoadQuestions(
+    stage.stage_id
+  );
+
+  if (!adminIsCurrent(container, requestId)) return;
+
+  const editor = document.createElement("div");
+
+  const toolbar = adminActions();
+
+  toolbar.append(
+    adminGreenButton("+ เพิ่มคำถาม", () => {
+      adminRenderQuestionEditor(
+        editor,
+        container,
+        requestId,
+        stage,
+        questions
+      );
+    }),
+    adminGrayButton("รีเฟรช", () => {
+      if (
+        editor.childElementCount &&
+        !window.confirm("ยกเลิกข้อมูลที่ยังไม่ได้บันทึกหรือไม่?")
+      ) {
         return;
       }
-      adminSelectedRoomId = room.room_id;
-      const roomParts = participants.filter((p) => p.room_id === room.room_id);
-      const preCount = attempts.filter(
-        (a) => a.room_id === room.room_id && a.activityType === "PRE",
-      ).length;
-      const postCount = attempts.filter(
-        (a) => a.room_id === room.room_id && a.activityType === "POST",
-      ).length;
 
-      container.innerHTML = `
-        <h3 class="text-xl font-extrabold text-purple-950 mb-4">🎮 ควบคุมกิจกรรมอบรม (Activity Control)</h3>
+      renderAdminTabContent();
+    })
+  );
 
-        <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 mb-4">
-          <label class="text-xs font-bold text-purple-900">เลือกห้องอบรมที่ต้องการควบคุม:</label>
-          <select id="actRoomSelect" class="mt-1 w-full px-3.5 py-2.5 rounded-xl border-2 border-purple-300 font-extrabold text-sm text-purple-950 bg-white">
-            ${rooms.map((r) => `<option value="${r.room_id}" ${r.room_id === room.room_id ? "selected" : ""}>PIN ${r.pin} — ${r.title}</option>`).join("")}
-          </select>
-        </div>
+  const activeCount = questions.filter(
+    q => adminIsTrue(q.is_active)
+  ).length;
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-          <!-- PRE-TEST CARD -->
-          <div class="bg-indigo-50 border-2 border-indigo-300 rounded-2xl p-4 flex flex-col justify-between">
-            <div>
-              <div class="flex items-center justify-between">
-                <span class="px-3 py-1 rounded-full bg-indigo-700 text-white text-xs font-extrabold">ช่วงที่ 1: PRE-TEST</span>
-                <span class="text-xs font-extrabold text-indigo-900">สถานะ: ${room.preStatus}</span>
-              </div>
-              <p class="text-xs text-slate-700 mt-2">
-                แบบทดสอบก่อนเข้ารับการอบรม ผู้เข้าร่วม 1 คนทำได้ 1 ครั้งต่อห้อง (ทำแล้ว preCount/{roomParts.length} คน)
-              </p>
-            </div>
-            <div class="mt-4 flex flex-wrap gap-2">
-              <button id="btnStartPre" class="btn-3d flex-1 py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow">
-                🚀 เริ่มรอบ PRE-TEST
-              </button>
-              <button id="btnCompletePre" class="py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold">
-                ✓ ปิดรอบ PRE / ปลดล็อก POST
-              </button>
-              <button id="btnCancelPre" class="py-2.5 px-3 rounded-xl bg-rose-200 text-rose-900 text-xs font-bold">
-                ยกเลิกรอบ
-              </button>
-            </div>
-          </div>
+  const stats = createAdminUIElement(
+    "div",
+    "grid grid-cols-2 lg:grid-cols-4 gap-3"
+  );
 
-          <!-- POST-TEST CARD -->
-          <div class="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 flex flex-col justify-between">
-            <div>
-              <div class="flex items-center justify-between">
-                <span class="px-3 py-1 rounded-full bg-amber-500 text-purple-950 text-xs font-extrabold">ช่วงที่ 2: POST-TEST</span>
-                <span class="text-xs font-extrabold text-amber-900">สถานะ: ${room.postStatus}</span>
-              </div>
-              <p class="text-xs text-slate-700 mt-2">
-                แบบทดสอบหลังเข้ารับการอบรม (เริ่มได้หลังจากมีผล PRE-TEST แล้วเท่านั้น • ทำแล้ว postCount/{roomParts.length} คน)
-              </p>
-            </div>
-            <div class="mt-4 flex flex-wrap gap-2">
-              <button id="btnStartPost" ${preCount === 0 ? "disabled" : ""} class="btn-3d flex-1 py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-purple-950 text-xs font-extrabold shadow disabled:opacity-45 disabled:cursor-not-allowed">
-                🎓 เริ่มรอบ POST-TEST
-              </button>
-              <button id="btnCancelPost" class="py-2.5 px-3 rounded-xl bg-rose-200 text-rose-900 text-xs font-bold">
-                ยกเลิกรอบ
-              </button>
-            </div>
-          </div>
-        </div>
+  stats.append(
+    createAdminKPICard("คำถามทั้งหมด", questions.length),
+    createAdminKPICard("เปิดใช้งาน", activeCount),
+    createAdminKPICard(
+      "ปิดใช้งาน",
+      questions.length - activeCount
+    ),
+    createAdminKPICard(
+      "จำนวนข้อต่อเกม",
+      stage.question_limit
+    )
+  );
 
-        <div class="bg-white border-2 border-purple-200 rounded-2xl p-4">
-          <div class="flex items-center justify-between mb-3">
-            <h4 class="font-extrabold text-sm text-purple-950">👥 สถานะผู้เข้าร่วมในห้อง PIN room.pin({roomParts.length} คน)</h4>
-            <span class="text-xs font-bold text-emerald-700">ผู้เล่นใน Lobby จะเริ่มเกมทันทีเมื่อกดปุ่มเริ่ม</span>
-          </div>
-          ${
-            roomParts.length === 0
-              ? `<p class="text-xs text-slate-400 py-4 text-center">ยังไม่มีผู้เล่นเข้าห้องนี้ (สามารถเปิดหน้าแรก เลือกโหมด Room Code กรอกชื่อ และรหัส ${room.pin} เพื่อทดสอบได้)</p>`
-              : `<div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                  <thead>
-                    <tr class="border-b border-slate-200 text-slate-600">
-                      <th class="py-2 px-2">ชื่อผู้เล่น</th>
-                      <th class="py-2 px-2">สถานะปัจจุบัน</th>
-                      <th class="py-2 px-2 text-right">PRE-TEST</th>
-                      <th class="py-2 px-2 text-right">POST-TEST</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-slate-100 font-semibold">
-                    ${roomParts
-                      .map((pt) => {
-                        const preRec = attempts.find(
-                          (a) =>
-                            a.room_id === room.room_id &&
-                            a.participant_id === pt.participant_id &&
-                            a.activityType === "PRE",
-                        );
-                        const postRec = attempts.find(
-                          (a) =>
-                            a.room_id === room.room_id &&
-                            a.participant_id === pt.participant_id &&
-                            a.activityType === "POST",
-                        );
-                        return `
-                        <tr>
-                          <td class="py-2 px-2 font-bold text-purple-950">${pt.name}</td>
-                          <td class="py-2 px-2"><span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800">${pt.status}</span></td>
-                          <td class="py-2 px-2 text-right font-bold ${preRec ? "text-indigo-700" : "text-slate-400"}">${preRec ? `⭐ ${preRec.stars}` : "ยังไม่ทำ"}</td>
-                          <td class="py-2 px-2 text-right font-bold ${postRec ? "text-emerald-700" : "text-slate-400"}">${postRec ? `⭐ ${postRec.stars}` : "ยังไม่ทำ"}</td>
-                        </tr>
-                      `;
-                      })
-                      .join("")}
-                  </tbody>
-                </table>
-              </div>`
-          }
-        </div>
-      `;
+  const stageSelect = adminSelect(
+    stages.map(item => ({
+      value: item.stage_id,
+      label: item.stage_name
+    })),
+    stage.stage_id
+  );
 
-      document.getElementById("actRoomSelect").onchange = (e) => {
-        adminSelectedRoomId = e.target.value;
-        renderAdminTabContent();
-      };
+  stageSelect.onchange = () => {
+    if (
+      editor.childElementCount &&
+      !window.confirm("ยกเลิกข้อมูลที่ยังไม่ได้บันทึกหรือไม่?")
+    ) {
+      stageSelect.value = stage.stage_id;
+      return;
+    }
 
-      document.getElementById("btnStartPre").onclick = () => {
-        showCustomConfirm({
-          icon: "🚀",
-          title: "ยืนยันการเริ่มรอบ PRE-TEST",
-          message: `ต้องการสร้าง Session และส่งคำสั่งเริ่ม PRE-TEST ไปยังผู้เล่นในห้อง PIN ${room.pin} พร้อมกันใช่หรือไม่?`,
-          onConfirm: () => {
-            const list = Store.getRooms();
-            const target = list.find((r) => r.room_id === room.room_id);
-            const newSessionId = "sess_pre_" + Date.now();
-            target.preStatus = "ACTIVE";
-            Store.saveRooms(list);
+    adminSelectedStageId = stageSelect.value;
+    AdminState.questionSearch = "";
+    AdminState.questionStatus = "ALL";
 
-            const sessions = Store.getSessions();
-            sessions.push({
-              session_id: newSessionId,
-              room_id: room.room_id,
-              activityType: "PRE",
-              status: "ACTIVE",
-              startedAt: new Date().toISOString(),
-            });
-            Store.saveSessions(sessions);
+    renderAdminTabContent();
+  };
 
-            if (Game.state === "LOBBY" && currentLobbyRoomId === room.room_id) {
-              if (
-                !Store.hasCompletedSessionType(
-                  room.room_id,
-                  currentLobbyParticipantId,
-                  "PRE",
-                )
-              ) {
-                startSynchronizedCountdown(room.stageId, {
-                  activityType: "PRE",
-                  roomId: room.room_id,
-                  sessionId: newSessionId,
-                  participantId: currentLobbyParticipantId,
-                });
-                return;
-              }
-            }
-            renderAdminTabContent();
-          },
-        });
-      };
+  const search = adminInput(
+    AdminState.questionSearch,
+    "search"
+  );
 
-      document.getElementById("btnCompletePre").onclick = () => {
-        const list = Store.getRooms();
-        const target = list.find((r) => r.room_id === room.room_id);
-        target.preStatus = "COMPLETED";
-        target.postStatus = "READY";
-        Store.saveRooms(list);
-        renderAdminTabContent();
-      };
+  search.placeholder = "ค้นหาคำถาม...";
 
-      document.getElementById("btnCancelPre").onclick = () => {
-        const list = Store.getRooms();
-        const target = list.find((r) => r.room_id === room.room_id);
-        target.preStatus = "CANCELLED";
-        Store.saveRooms(list);
-        renderAdminTabContent();
-      };
+  const filter = adminSelect(
+    [
+      { value: "ALL", label: "ทุกสถานะ" },
+      { value: "ACTIVE", label: "เปิดใช้งาน" },
+      { value: "INACTIVE", label: "ปิดใช้งาน" }
+    ],
+    AdminState.questionStatus
+  );
 
-      document.getElementById("btnStartPost").onclick = () => {
-        showCustomConfirm({
-          icon: "🎓",
-          title: "ยืนยันการเริ่มรอบ POST-TEST",
-          message: `ต้องการส่งคำสั่งเริ่ม POST-TEST ให้ผู้เข้าร่วมห้อง PIN ${room.pin} ใช่หรือไม่?`,
-          onConfirm: () => {
-            const list = Store.getRooms();
-            const target = list.find((r) => r.room_id === room.room_id);
-            const newSessionId = "sess_post_" + Date.now();
-            target.preStatus = "COMPLETED";
-            target.postStatus = "ACTIVE";
-            Store.saveRooms(list);
+  const list = createAdminUIElement(
+    "div",
+    "space-y-3"
+  );
 
-            const sessions = Store.getSessions();
-            sessions.push({
-              session_id: newSessionId,
-              room_id: room.room_id,
-              activityType: "POST",
-              status: "ACTIVE",
-              startedAt: new Date().toISOString(),
-            });
-            Store.saveSessions(sessions);
+  const count = createAdminUIElement(
+    "p",
+    "text-xs text-slate-500"
+  );
 
-            if (Game.state === "LOBBY" && currentLobbyRoomId === room.room_id) {
-              const donePre = Store.hasCompletedSessionType(
-                room.room_id,
-                currentLobbyParticipantId,
-                "PRE",
-              );
-              const donePost = Store.hasCompletedSessionType(
-                room.room_id,
-                currentLobbyParticipantId,
-                "POST",
-              );
-              if (donePre && !donePost) {
-                startSynchronizedCountdown(room.stageId, {
-                  activityType: "POST",
-                  roomId: room.room_id,
-                  sessionId: newSessionId,
-                  participantId: currentLobbyParticipantId,
-                });
-                return;
-              }
-            }
-            renderAdminTabContent();
-          },
-        });
-      };
+  function renderList() {
+    if (AdminState.busy) return;
 
-      document.getElementById("btnCancelPost").onclick = () => {
-        const list = Store.getRooms();
-        const target = list.find((r) => r.room_id === room.room_id);
-        target.postStatus = "CANCELLED";
-        Store.saveRooms(list);
-        renderAdminTabContent();
-      };
-    } else if (activeAdminTab === "players") {
+    list.replaceChildren();
 
-    /* -------------------- MENU 4: PLAYER MANAGEMENT -------------------- */
-      container.innerHTML = `
-        <h3 class="text-xl font-extrabold text-purple-950 mb-4">👥 จัดการรายชื่อผู้เข้าร่วม (Player Management)</h3>
-        <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 overflow-x-auto">
-          <table class="w-full text-left text-xs sm:text-sm">
-            <thead>
-              <tr class="border-b-2 border-purple-100 text-purple-800">
-                <th class="py-2 px-2">ชื่อผู้เล่น</th>
-                <th class="py-2 px-2">ห้องอบรม</th>
-                <th class="py-2 px-2">สถานะ</th>
-                <th class="py-2 px-2 text-right">จัดการ</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 font-semibold">
-              ${
-                participants.length === 0
-                  ? `<tr><td colspan="4" class="py-6 text-center text-slate-400">ยังไม่มีรายชื่อผู้เล่นในห้องอบรม</td></tr>`
-                  : participants
-                      .map((pt) => {
-                        const rm = rooms.find((r) => r.room_id === pt.room_id);
-                        return `
-                      <tr>
-                        <td class="py-2 px-2 font-bold text-purple-950">${pt.name}</td>
-                        <td class="py-2 px-2 text-xs text-slate-600">${rm ? `PIN ${rm.pin}: ${rm.title}` : pt.room_id}</td>
-                        <td class="py-2 px-2"><span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 text-xs">${pt.status}</span></td>
-                        <td class="py-2 px-2 text-right">
-                          <button data-del-part="${pt.participant_id}" class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-xs font-bold hover:bg-rose-200">ลบชื่อ</button>
-                        </td>
-                      </tr>
-                    `;
-                      })
-                      .join("")
-              }
-            </tbody>
-          </table>
-        </div>
-      `;
-      container.querySelectorAll("[data-del-part]").forEach((btn) => {
-        btn.onclick = () => {
-          const pid = btn.dataset.delPart;
-          showCustomConfirm({
-            title: "ลบรายชื่อผู้เข้าร่วม",
-            message: "ต้องการลบผู้เข้าร่วมคนนี้ออกจากรายการห้องอบรมใช่หรือไม่?",
-            onConfirm: () => {
-              Store.saveParticipants(
-                Store.getParticipants().filter((x) => x.participant_id !== pid),
-              );
-              renderAdminTabContent();
-            },
-          });
-        };
+    const keyword = search.value
+      .normalize("NFKC")
+      .trim()
+      .toLowerCase();
+
+    const filtered = questions.filter(q => {
+      const active = adminIsTrue(q.is_active);
+
+      const statusMatch =
+        filter.value === "ALL" ||
+        (filter.value === "ACTIVE" && active) ||
+        (filter.value === "INACTIVE" && !active);
+
+      const searchable = [
+        q.question_id,
+        q.question_text,
+        q.option_a,
+        q.option_b,
+        q.option_c,
+        q.option_d,
+        q.explanation
+      ].join(" ")
+        .normalize("NFKC")
+        .toLowerCase();
+
+      return statusMatch && searchable.includes(keyword);
+    });
+
+    count.textContent =
+      "แสดง " + filtered.length +
+      " จาก " + questions.length + " คำถาม";
+
+    filtered.forEach(question => {
+      const card = adminCard();
+
+      const active = adminIsTrue(question.is_active);
+
+      const index = questions.findIndex(
+        q => q.question_id === question.question_id
+      );
+
+      card.append(
+        createAdminUIElement(
+          "div",
+          "text-xs font-bold text-purple-800",
+          "ข้อ " + question.sort_order +
+          " | " + question.score + " คะแนน" +
+          " | " + (active ? "เปิดใช้งาน" : "ปิดใช้งาน")
+        ),
+        createAdminUIElement(
+          "h4",
+          "font-extrabold text-slate-800 whitespace-pre-wrap",
+          question.question_text
+        )
+      );
+
+      const image = adminImagePreview(question.image_url);
+
+      if (image) card.appendChild(image);
+
+      const optionGrid = createAdminUIElement(
+        "div",
+        "grid grid-cols-1 md:grid-cols-2 gap-2"
+      );
+
+      ["A", "B", "C", "D"].forEach(letter => {
+        const correct =
+          adminStatus(question.correct_answer) === letter;
+
+        optionGrid.appendChild(
+          createAdminUIElement(
+            "div",
+            correct
+              ? "p-2 rounded-xl bg-green-50 border border-green-300 text-green-800 text-sm"
+              : "p-2 rounded-xl bg-slate-50 border border-slate-200 text-sm",
+            letter + ". " +
+            question["option_" + letter.toLowerCase()] +
+            (correct ? " ✓" : "")
+          )
+        );
       });
-    } else if (activeAdminTab === "stages") {
 
-    /* -------------------- MENU 5: STAGE MANAGEMENT -------------------- */
-      const themeNames = {
-        opac: "🔍 OPAC Detective (สืบสวนลึกลับ + แว่นขยาย)",
-        explorer: "📚 Library Explorer (ห้องสมุดพาสเทลอบอุ่น)",
-        haunted: "👻 Smart Study Challenge (ห้องสมุดผีสิงยามค่ำคืน)",
-        master: "👑 The Library Master (ห้องสมุดแฟนตาซีสีทอง)",
-      };
+      const actions = adminActions();
 
-      container.innerHTML = `
-        <div class="flex items-center justify-between mb-4">
-          <h3 class="text-xl font-extrabold text-purple-950">🗺️ จัดการด่านผจญภัย (Stage Management)</h3>
-          <button id="btnAdminNewStage" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold shadow">+ เพิ่มด่านใหม่</button>
-        </div>
+      const edit = createAdminActionButton(
+        "แก้ไข",
+        () => adminRenderQuestionEditor(
+          editor,
+          container,
+          requestId,
+          stage,
+          questions,
+          question
+        )
+      );
 
-        <div id="stageEditorBox" class="hidden bg-white border-2 border-purple-400 rounded-2xl p-4 mb-4">
-          <h4 id="stageEditorTitle" class="font-extrabold text-purple-950 mb-2">เพิ่มด่านใหม่</h4>
-          <input type="hidden" id="stEditId" />
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="text-xs font-bold text-slate-700">ชื่อด่าน</label>
-              <input id="stEditName" type="text" placeholder="เช่น Digital Research นักวิจัยยุคดิจิทัล" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold" />
-            </div>
-            <div>
-              <label class="text-xs font-bold text-slate-700">เลือกธีมฉากหลัง 3D</label>
-              <select id="stEditTheme" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold bg-white">
-                <option value="opac">ธีม 1: OPAC Detective (สืบสวนลึกลับ + แว่นขยาย)</option>
-                <option value="explorer">ธีม 2: Library Explorer (ห้องสมุดพาสเทลอบอุ่น)</option>
-                <option value="haunted">ธีม 3: Smart Study Challenge (ห้องสมุดผีสิงยามค่ำคืน)</option>
-                <option value="master">ธีม 4: The Library Master (ห้องสมุดแฟนตาซีสีทอง)</option>
-              </select>
-            </div>
-          </div>
-          <label class="mt-3 inline-flex items-center gap-2 text-xs font-bold text-purple-900 cursor-pointer">
-            <input id="stEditRandom" type="checkbox" class="w-4 h-4 accent-purple-700" />
-            สุ่มลำดับคำถามเมื่อเริ่มเล่นด่านนี้
-          </label>
-          <div class="mt-3 flex justify-end gap-2">
-            <button id="btnCancelStEdit" class="px-3 py-1.5 rounded-xl bg-slate-200 text-xs font-bold">ยกเลิก</button>
-            <button id="btnSaveStEdit" class="px-4 py-1.5 rounded-xl bg-purple-700 text-white text-xs font-extrabold">บันทึกด่าน</button>
-          </div>
-        </div>
+      const toggle = adminGrayButton(
+        active ? "ปิดใช้งาน" : "เปิดใช้งาน",
+        () => adminMutation(
+          container,
+          requestId,
+          async () => {
+            await adminEnsureStageEditable(stage.stage_id);
 
-        <div class="grid grid-cols-1 gap-3">
-          ${stages
-            .map((st, idx) => {
-              const qCount = Store.getStageQuestions(st.id).filter(
-                (q) => q.active !== false,
+            const latest = await adminLoadQuestions(
+              stage.stage_id
+            );
+
+            const target = latest.find(q =>
+              q.question_id === question.question_id
+            );
+
+            if (!target) {
+              throw new Error("ไม่พบคำถาม");
+            }
+
+            if (adminIsTrue(target.is_active) === !active) {
+              return;
+            }
+
+            if (active && adminStatus(stage.status) === "ACTIVE") {
+              const remaining = latest.filter(q =>
+                q.question_id !== question.question_id &&
+                adminIsTrue(q.is_active)
               ).length;
-              return `
-              <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div class="flex items-center gap-2">
-                    <span class="px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 text-xs font-extrabold">ด่านที่ ${idx + 1}</span>
-                    <span class="text-xs font-bold text-amber-700">📖 คำถามที่เปิดใช้: ${qCount} ข้อ</span>
-                    ${st.randomize ? `<span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 text-[11px] font-bold">🔀 สุ่มข้อ</span>` : ""}
-                  </div>
-                  <h4 class="font-extrabold text-base text-purple-950 mt-1">${st.name}</h4>
-                  <p class="text-xs text-slate-500">ธีม: ${themeNames[st.theme] || st.theme}</p>
-                </div>
-                <div class="flex flex-wrap gap-1.5">
-                  <button data-st-act="questions" data-id="${st.id}" class="px-3 py-1.5 rounded-xl bg-purple-700 text-white text-xs font-bold">📚 คลังข้อสอบ</button>
-                  <button data-st-act="edit" data-id="${st.id}" class="px-3 py-1.5 rounded-xl bg-amber-200 text-amber-950 text-xs font-bold">✏️ แก้ไข</button>
-                  <button data-st-act="up" data-idx="${idx}" ${idx === 0 ? "disabled" : ""} class="px-2.5 py-1.5 rounded-xl bg-slate-200 text-xs font-bold disabled:opacity-40">▲</button>
-                  <button data-st-act="down" data-idx="${idx}" ${idx === stages.length - 1 ? "disabled" : ""} class="px-2.5 py-1.5 rounded-xl bg-slate-200 text-xs font-bold disabled:opacity-40">▼</button>
-                  ${stages.length > 1 ? `<button data-st-act="delete" data-id="${st.id}" class="px-2.5 py-1.5 rounded-xl bg-rose-100 text-rose-700 text-xs font-bold">ลบ</button>` : ""}
-                </div>
-              </div>
-            `;
-            })
-            .join("")}
-        </div>
-      `;
 
-      const edBox = document.getElementById("stageEditorBox");
-      document.getElementById("btnAdminNewStage").onclick = () => {
-        document.getElementById("stageEditorTitle").textContent =
-          "เพิ่มด่านใหม่";
-        document.getElementById("stEditId").value = "";
-        document.getElementById("stEditName").value = "";
-        document.getElementById("stEditTheme").value = "explorer";
-        document.getElementById("stEditRandom").checked = false;
-        edBox.classList.remove("hidden");
-      };
-      document.getElementById("btnCancelStEdit").onclick = () =>
-        edBox.classList.add("hidden");
-      document.getElementById("btnSaveStEdit").onclick = () => {
-        const id = document.getElementById("stEditId").value;
-        const name = document.getElementById("stEditName").value.trim();
-        const theme = document.getElementById("stEditTheme").value;
-        const randomize = document.getElementById("stEditRandom").checked;
-        if (!name) return;
-
-        const list = Store.getStages();
-        if (id) {
-          const item = list.find((s) => s.id === id);
-          if (item) {
-            item.name = name;
-            item.theme = theme;
-            item.randomize = randomize;
-          }
-        } else {
-          const newId = "stage_" + Date.now();
-          list.push({ id: newId, name, theme, randomize });
-          Store.saveStageQuestions(newId, [
-            {
-              id: "q_init_" + Date.now(),
-              active: true,
-              stars: 10,
-              image: "",
-              question: `คำถามเริ่มต้นสำหรับด่าน "${name}" — สำนักหอสมุด ม.บูรพา ตั้งอยู่ที่วิทยาเขตหลักใด?`,
-              options: [
-                "วิทยาเขตบางแสน จ.ชลบุรี",
-                "วิทยาเขตเชียงใหม่",
-                "วิทยาเขตหาดใหญ่",
-                "วิทยาเขตขอนแก่น",
-              ],
-              correctIndex: 0,
-              explanation:
-                "สำนักหอสมุด มหาวิทยาลัยบูรพา ตั้งอยู่ที่วิทยาเขตบางแสน จังหวัดชลบุรี",
-            },
-          ]);
-        }
-        Store.saveStages(list);
-        edBox.classList.add("hidden");
-        renderAdminTabContent();
-      };
-
-      container.querySelectorAll("[data-st-act]").forEach((btn) => {
-        btn.onclick = () => {
-          const act = btn.dataset.stAct;
-          const id = btn.dataset.id;
-          const idx = Number(btn.dataset.idx);
-          const list = Store.getStages();
-
-          if (act === "questions") {
-            adminSelectedStageId = id;
-            activeAdminTab = "questions";
-            updateAdminNavStyles();
-            renderAdminTabContent();
-          } else if (act === "edit") {
-            const target = list.find((s) => s.id === id);
-            if (!target) return;
-            document.getElementById("stageEditorTitle").textContent =
-              "แก้ไขข้อมูลด่าน";
-            document.getElementById("stEditId").value = target.id;
-            document.getElementById("stEditName").value = target.name;
-            document.getElementById("stEditTheme").value = target.theme;
-            document.getElementById("stEditRandom").checked =
-              !!target.randomize;
-            edBox.classList.remove("hidden");
-          } else if (act === "up" && idx > 0) {
-            [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
-            Store.saveStages(list);
-            renderAdminTabContent();
-          } else if (act === "down" && idx < list.length - 1) {
-            [list[idx + 1], list[idx]] = [list[idx], list[idx + 1]];
-            Store.saveStages(list);
-            renderAdminTabContent();
-          } else if (act === "delete") {
-            showCustomConfirm({
-              title: "ยืนยันการลบด่าน",
-              message: "ต้องการลบด่านนี้ออกจากระบบใช่หรือไม่?",
-              onConfirm: () => {
-                Store.saveStages(list.filter((s) => s.id !== id));
-                renderAdminTabContent();
-              },
-            });
-          }
-        };
-      });
-    } else if (activeAdminTab === "questions") {
-
-    /* -------------------- MENU 6: QUESTION BANK -------------------- */
-      const currentSt =
-        stages.find((s) => s.id === adminSelectedStageId) || stages[0];
-      adminSelectedStageId = currentSt.id;
-      const qList = Store.getStageQuestions(currentSt.id);
-
-      container.innerHTML = `
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h3 class="text-xl font-extrabold text-purple-950">📚 คลังข้อสอบ (Question Bank)</h3>
-          <div class="flex flex-wrap gap-2">
-            <button id="btnAddQuestion" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold shadow">+ เพิ่มคำถามใหม่</button>
-            <button id="btnExportQJson" class="px-3 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold">📤 Export JSON</button>
-            <label class="px-3 py-2 rounded-xl bg-amber-400 text-purple-950 text-xs font-extrabold cursor-pointer">
-              📥 Import JSON
-              <input id="inputImportQJson" type="file" accept=".json" class="hidden" />
-            </label>
-          </div>
-        </div>
-
-        <div class="bg-white border-2 border-purple-200 rounded-2xl p-3.5 mb-4">
-          <label class="text-xs font-bold text-purple-900">เลือกด่านที่ต้องการจัดการคำถาม:</label>
-          <select id="qbStageSelect" class="mt-1 w-full px-3.5 py-2 rounded-xl border-2 border-purple-300 font-extrabold text-sm text-purple-950 bg-white">
-            ${stages.map((s) => `<option value="${s.id}" s.id===currentSt.id?"selected":"">{s.name}</option>`).join("")}
-          </select>
-        </div>
-
-        <!-- Question Editor Form -->
-        <div id="questionFormModal" class="hidden bg-white border-2 border-purple-500 rounded-2xl p-4 mb-4 shadow-md">
-          <h4 id="qfTitle" class="font-extrabold text-purple-950 mb-3">เพิ่มคำถามใหม่</h4>
-          <input type="hidden" id="qfId" />
-          <div class="flex flex-col gap-2.5">
-            <div>
-              <label class="text-xs font-bold text-slate-700">โจทย์คำถาม</label>
-              <textarea id="qfQuestion" rows="2" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold"></textarea>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label class="text-xs font-bold text-slate-700">ตัวเลือก ก. (0)</label>
-                <input id="qfOpt0" type="text" class="mt-1 w-full px-3 py-1.5 rounded-xl border border-purple-300 text-sm" />
-              </div>
-              <div>
-                <label class="text-xs font-bold text-slate-700">ตัวเลือก ข. (1)</label>
-                <input id="qfOpt1" type="text" class="mt-1 w-full px-3 py-1.5 rounded-xl border border-purple-300 text-sm" />
-              </div>
-              <div>
-                <label class="text-xs font-bold text-slate-700">ตัวเลือก ค. (2)</label>
-                <input id="qfOpt2" type="text" class="mt-1 w-full px-3 py-1.5 rounded-xl border border-purple-300 text-sm" />
-              </div>
-              <div>
-                <label class="text-xs font-bold text-slate-700">ตัวเลือก ง. (3)</label>
-                <input id="qfOpt3" type="text" class="mt-1 w-full px-3 py-1.5 rounded-xl border border-purple-300 text-sm" />
-              </div>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label class="text-xs font-bold text-slate-700">คำตอบที่ถูกต้อง</label>
-                <select id="qfCorrect" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold bg-white">
-                  <option value="0">ก. (ตัวเลือกที่ 1)</option>
-                  <option value="1">ข. (ตัวเลือกที่ 2)</option>
-                  <option value="2">ค. (ตัวเลือกที่ 3)</option>
-                  <option value="3">ง. (ตัวเลือกที่ 4)</option>
-                </select>
-              </div>
-              <div>
-                <label class="text-xs font-bold text-slate-700">คะแนนดาว (Stars)</label>
-                <input id="qfStars" type="number" min="1" max="100" value="10" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm font-bold" />
-              </div>
-              <div>
-                <label class="text-xs font-bold text-slate-700">URL รูปประกอบ (ถ้ามี)</label>
-                <input id="qfImage" type="text" placeholder="https://..." class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm" />
-              </div>
-            </div>
-            <div>
-              <label class="text-xs font-bold text-slate-700">คำอธิบายเฉลย (Explanation)</label>
-              <textarea id="qfExplanation" rows="2" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-sm"></textarea>
-            </div>
-          </div>
-          <div class="mt-3 flex justify-end gap-2">
-            <button id="btnCancelQf" class="px-4 py-2 rounded-xl bg-slate-200 text-xs font-bold">ยกเลิก</button>
-            <button id="btnSaveQf" class="px-5 py-2 rounded-xl bg-purple-700 text-white text-xs font-extrabold">บันทึกคำถาม</button>
-          </div>
-        </div>
-
-        <div class="flex flex-col gap-2.5">
-          ${qList
-            .map(
-              (q, idx) => `
-            <div class="bg-white border-2 ${q.active !== false ? "border-purple-200" : "border-slate-300 opacity-60"} rounded-2xl p-3.5">
-              <div class="flex flex-wrap items-start justify-between gap-2">
-                <div class="flex-1">
-                  <div class="flex items-center gap-2">
-                    <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-900 text-xs font-extrabold">ข้อที่ ${idx + 1}</span>
-                    <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs font-bold">⭐ ${q.stars}</span>
-                    <span class="px-2 py-0.5 rounded text-[11px] font-bold ${q.active !== false ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}">
-                      ${q.active !== false ? "เปิดใช้งาน" : "ปิดใช้งาน"}
-                    </span>
-                  </div>
-                  <p class="font-bold text-sm text-slate-900 mt-1.5">${q.question}</p>
-                  <p class="text-xs text-emerald-700 font-bold mt-1">✓ เฉลย: ${["ก.", "ข.", "ค.", "ง."][q.correctIndex]} ${q.options[q.correctIndex]}</p>
-                </div>
-                <div class="flex flex-wrap gap-1.5">
-                  <button data-q-act="preview" data-idx="${idx}" class="px-2.5 py-1.5 rounded-xl bg-sky-100 text-sky-900 text-xs font-bold">👁️ ทดสอบแสดงผล</button>
-                  <button data-q-act="edit" data-idx="${idx}" class="px-2.5 py-1.5 rounded-xl bg-amber-200 text-amber-950 text-xs font-bold">✏️ แก้ไข</button>
-                  <button data-q-act="toggle" data-idx="idx"class="px-2.5py-1.5rounded-xlbg-slate-200text-slate-800text-xsfont-bold">{q.active !== false ? "ปิดใช้" : "เปิดใช้"}</button>
-                  <button data-q-act="delete" data-idx="${idx}" class="px-2.5 py-1.5 rounded-xl bg-rose-100 text-rose-700 text-xs font-bold">ลบ</button>
-                </div>
-              </div>
-            </div>
-          `,
-            )
-            .join("")}
-        </div>
-      `;
-
-      document.getElementById("qbStageSelect").onchange = (e) => {
-        adminSelectedStageId = e.target.value;
-        renderAdminTabContent();
-      };
-
-      const qfBox = document.getElementById("questionFormModal");
-      AdminEnhancements.setupQuestionImageUploader({ urlInputSelector: "#qfImage" });
-      document.getElementById("btnAddQuestion").onclick = () => {
-        document.getElementById("qfTitle").textContent = "เพิ่มคำถามใหม่";
-        document.getElementById("qfId").value = "";
-        document.getElementById("qfQuestion").value = "";
-        document.getElementById("qfOpt0").value = "";
-        document.getElementById("qfOpt1").value = "";
-        document.getElementById("qfOpt2").value = "";
-        document.getElementById("qfOpt3").value = "";
-        document.getElementById("qfCorrect").value = "0";
-        document.getElementById("qfStars").value = "10";
-        document.getElementById("qfImage").value = "";
-        document.getElementById("qfImage").dispatchEvent(new Event("input", { bubbles: true }));
-        document.getElementById("qfExplanation").value = "";
-        qfBox.classList.remove("hidden");
-      };
-      document.getElementById("btnCancelQf").onclick = () =>
-        qfBox.classList.add("hidden");
-      document.getElementById("btnSaveQf").onclick = () => {
-        const qText = document.getElementById("qfQuestion").value.trim();
-        const opts = [
-          document.getElementById("qfOpt0").value.trim(),
-          document.getElementById("qfOpt1").value.trim(),
-          document.getElementById("qfOpt2").value.trim(),
-          document.getElementById("qfOpt3").value.trim(),
-        ];
-        if (!qText || opts.some((o) => !o)) return;
-
-        const qId = document.getElementById("qfId").value;
-        const list = Store.getStageQuestions(currentSt.id);
-        const payload = {
-          id: qId || "q_" + Date.now(),
-          active: true,
-          question: qText,
-          options: opts,
-          correctIndex: Number(document.getElementById("qfCorrect").value),
-          stars: Number(document.getElementById("qfStars").value) || 10,
-          image: document.getElementById("qfImage").value.trim(),
-          explanation: document.getElementById("qfExplanation").value.trim(),
-        };
-
-        if (qId) {
-          const i = list.findIndex((x) => x.id === qId);
-          if (i >= 0) {
-            payload.active = list[i].active;
-            list[i] = payload;
-          }
-        } else {
-          list.push(payload);
-        }
-        Store.saveStageQuestions(currentSt.id, list);
-        qfBox.classList.add("hidden");
-        renderAdminTabContent();
-      };
-
-      container.querySelectorAll("[data-q-act]").forEach((btn) => {
-        btn.onclick = () => {
-          const act = btn.dataset.qAct;
-          const idx = Number(btn.dataset.idx);
-          const list = Store.getStageQuestions(currentSt.id);
-          const item = list[idx];
-          if (!item) return;
-
-          if (act === "preview") {
-            openQuizModal({ index: idx, questionData: item }, true);
-          } else if (act === "edit") {
-            document.getElementById("qfTitle").textContent =
-              `แก้ไขคำถามข้อที่ ${idx + 1}`;
-            document.getElementById("qfId").value = item.id;
-            document.getElementById("qfQuestion").value = item.question;
-            document.getElementById("qfOpt0").value = item.options[0] || "";
-            document.getElementById("qfOpt1").value = item.options[1] || "";
-            document.getElementById("qfOpt2").value = item.options[2] || "";
-            document.getElementById("qfOpt3").value = item.options[3] || "";
-            document.getElementById("qfCorrect").value = String(
-              item.correctIndex,
-            );
-            document.getElementById("qfStars").value = String(item.stars || 10);
-            document.getElementById("qfImage").value = item.image || "";
-        document.getElementById("qfImage").dispatchEvent(new Event("input", { bubbles: true }));
-            document.getElementById("qfExplanation").value =
-              item.explanation || "";
-            qfBox.classList.remove("hidden");
-          } else if (act === "toggle") {
-            item.active = item.active === false ? true : false;
-            Store.saveStageQuestions(currentSt.id, list);
-            renderAdminTabContent();
-          } else if (act === "delete") {
-            showCustomConfirm({
-              title: "ยืนยันการลบคำถาม",
-              message: `ต้องการลบคำถามข้อที่ ${idx + 1} ใช่หรือไม่?`,
-              onConfirm: () => {
-                list.splice(idx, 1);
-                Store.saveStageQuestions(currentSt.id, list);
-                renderAdminTabContent();
-              },
-            });
-          }
-        };
-      });
-
-      document.getElementById("btnExportQJson").onclick = () => {
-        const blob = new Blob([JSON.stringify(qList, null, 2)], {
-          type: "application/json",
-        });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `questions_${currentSt.id}.json`;
-        a.click();
-      };
-
-      document.getElementById("inputImportQJson").onchange = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          try {
-            const parsed = JSON.parse(reader.result);
-            if (Array.isArray(parsed)) {
-              Store.saveStageQuestions(currentSt.id, parsed);
-              renderAdminTabContent();
+              if (remaining < Number(stage.question_limit)) {
+                throw new Error(
+                  "จำนวนคำถามที่เปิดใช้งานจะไม่เพียงพอต่อเกม"
+                );
+              }
             }
-          } catch (_) {}
-        };
-        reader.readAsText(file);
-      };
-    } else if (activeAdminTab === "reports") {
 
-    /* -------------------- MENU 7: PRE-TEST / POST-TEST REPORTS -------------------- */
-      const selRoomId = adminSelectedRoomId || rooms[0]?.room_id || "";
-      const room = rooms.find((r) => r.room_id === selRoomId);
-      const roomParts = participants.filter((p) => p.room_id === selRoomId);
-
-      const rows = roomParts.map((pt) => {
-        const pre = attempts.find(
-          (a) =>
-            a.room_id === selRoomId &&
-            a.participant_id === pt.participant_id &&
-            a.activityType === "PRE",
-        );
-        const post = attempts.find(
-          (a) =>
-            a.room_id === selRoomId &&
-            a.participant_id === pt.participant_id &&
-            a.activityType === "POST",
-        );
-        const preScore = pre ? Number(pre.stars) : null;
-        const postScore = post ? Number(post.stars) : null;
-        const diff =
-          preScore !== null && postScore !== null ? postScore - preScore : null;
-        const pct =
-          preScore !== null && postScore !== null && preScore > 0
-            ? (((postScore - preScore) / preScore) * 100).toFixed(1) + "%"
-            : preScore === 0 && postScore !== null
-              ? "+100%"
-              : "-";
-
-        return {
-          name: pt.name,
-          preScore,
-          postScore,
-          diff,
-          pct,
-          preTime: pre ? formatSeconds(pre.timeSeconds) : "-",
-          postTime: post ? formatSeconds(post.timeSeconds) : "-",
-        };
-      });
-
-      const validPre = rows.filter((r) => r.preScore !== null);
-      const validPost = rows.filter((r) => r.postScore !== null);
-      const avgPre = validPre.length
-        ? (
-            validPre.reduce((s, r) => s + r.preScore, 0) / validPre.length
-          ).toFixed(1)
-        : "0.0";
-      const avgPost = validPost.length
-        ? (
-            validPost.reduce((s, r) => s + r.postScore, 0) / validPost.length
-          ).toFixed(1)
-        : "0.0";
-
-      container.innerHTML = `
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h3 class="text-xl font-extrabold text-purple-950">📈 รายงานผล Pre-test / Post-test</h3>
-          <button id="btnExportReportCsv" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold shadow">📥 Export CSV (Excel)</button>
-        </div>
-
-        <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 mb-4">
-          <label class="text-xs font-bold text-purple-900">เลือกห้องอบรม:</label>
-          <select id="repRoomSelect" class="mt-1 w-full px-3.5 py-2 rounded-xl border-2 border-purple-300 font-extrabold text-sm bg-white">
-            ${rooms.map((r) => `<option value="${r.room_id}" ${r.room_id === selRoomId ? "selected" : ""}>PIN ${r.pin} — ${r.title}</option>`).join("")}
-          </select>
-
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-4">
-            <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-center">
-              <div class="text-xs font-bold text-indigo-800">ค่าเฉลี่ย PRE-TEST</div>
-              <div class="text-2xl font-extrabold text-indigo-950 mt-0.5">⭐ ${avgPre}</div>
-            </div>
-            <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-center">
-              <div class="text-xs font-bold text-emerald-800">ค่าเฉลี่ย POST-TEST</div>
-              <div class="text-2xl font-extrabold text-emerald-950 mt-0.5">⭐ ${avgPost}</div>
-            </div>
-            <div class="col-span-2 sm:col-span-1 bg-amber-50 border border-amber-300 rounded-xl p-3 text-center">
-              <div class="text-xs font-bold text-amber-800">พัฒนาการเฉลี่ย</div>
-              <div class="text-2xl font-extrabold text-amber-700 mt-0.5">${(Number(avgPost) - Number(avgPre) >= 0 ? "+" : "") + (Number(avgPost) - Number(avgPre)).toFixed(1)} ⭐</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 overflow-x-auto">
-          <table class="w-full text-left text-xs sm:text-sm">
-            <thead>
-              <tr class="border-b-2 border-purple-100 text-purple-900">
-                <th class="py-2 px-2">ชื่อผู้เข้าร่วม</th>
-                <th class="py-2 px-2 text-right">PRE-TEST</th>
-                <th class="py-2 px-2 text-right">POST-TEST</th>
-                <th class="py-2 px-2 text-right">ผลต่าง</th>
-                <th class="py-2 px-2 text-right">% พัฒนาการ</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 font-semibold">
-              ${
-                rows.length === 0
-                  ? `<tr><td colspan="5" class="py-6 text-center text-slate-400">ยังไม่มีข้อมูลผู้เข้าร่วมในห้องนี้</td></tr>`
-                  : rows
-                      .map(
-                        (r) => `
-                    <tr>
-                      <td class="py-2 px-2 font-bold text-purple-950">${r.name}</td>
-                      <td class="py-2 px-2 text-right">${r.preScore !== null ? `⭐ r.preScore({r.preTime})` : "-"}</td>
-                      <td class="py-2 px-2 text-right">${r.postScore !== null ? `⭐ r.postScore({r.postTime})` : "-"}</td>
-                      <td class="py-2 px-2 text-right font-extrabold ${r.diff > 0 ? "text-emerald-600" : r.diff < 0 ? "text-rose-600" : "text-slate-600"}">
-                        ${r.diff !== null ? (r.diff > 0 ? `+${r.diff}` : r.diff) : "-"}
-                      </td>
-                      <td class="py-2 px-2 text-right font-bold text-indigo-700">${r.pct}</td>
-                    </tr>
-                  `,
-                      )
-                      .join("")
-              }
-            </tbody>
-          </table>
-        </div>
-      `;
-
-      document.getElementById("repRoomSelect").onchange = (e) => {
-        adminSelectedRoomId = e.target.value;
-        renderAdminTabContent();
-      };
-
-      document.getElementById("btnExportReportCsv").onclick = () => {
-        const header = [
-          "Player Name",
-          "Pre-Test Stars",
-          "Pre-Test Time",
-          "Post-Test Stars",
-          "Post-Test Time",
-          "Difference",
-          "Improvement %",
-        ];
-        const csvLines = [header.join(",")];
-        rows.forEach((r) => {
-          csvLines.push(
-            [
-              `"${r.name.replace(/"/g, '""')}"`,
-              r.preScore !== null ? r.preScore : "",
-              r.preTime,
-              r.postScore !== null ? r.postScore : "",
-              r.postTime,
-              r.diff !== null ? r.diff : "",
-              r.pct,
-            ].join(","),
-          );
-        });
-        const bom = "\uFEFF";
-        const blob = new Blob([bom + csvLines.join("\n")], {
-          type: "text/csv;charset=utf-8;",
-        });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `report_room_${room ? room.pin : "all"}.csv`;
-        a.click();
-      };
-    } else if (activeAdminTab === "reviews") {
-
-    /* -------------------- MENU 8: REVIEW MANAGEMENT -------------------- */
-      const avgRating = reviews.length
-        ? (
-            reviews.reduce((s, r) => s + Number(r.rating || 0), 0) /
-            reviews.length
-          ).toFixed(2)
-        : "0.00";
-
-      container.innerHTML = `
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h3 class="text-xl font-extrabold text-purple-950">⭐ จัดการรีวิวความพึงพอใจ (Review Management)</h3>
-          <button id="btnExportReviewsCsv" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold shadow">📥 Export Reviews CSV</button>
-        </div>
-
-        <div class="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 mb-4 flex items-center justify-between">
-          <div>
-            <div class="text-xs font-bold text-amber-800">คะแนนความพึงพอใจเฉลี่ยรวม</div>
-            <div class="text-3xl font-extrabold text-amber-600 mt-0.5">⭐ ${avgRating} / 5.00</div>
-          </div>
-          <div class="text-right">
-            <div class="text-xs font-bold text-slate-600">จำนวนผู้ประเมินทั้งหมด</div>
-            <div class="text-2xl font-extrabold text-purple-950">${reviews.length} รายการ</div>
-          </div>
-        </div>
-
-        <div class="flex flex-col gap-2.5">
-          ${
-            reviews.length === 0
-              ? `<div class="bg-white border-2 border-purple-200 rounded-2xl p-6 text-center text-slate-400 text-sm font-bold">ยังไม่มีรีวิวความพึงพอใจจากผู้เล่น</div>`
-              : reviews
-                  .slice()
-                  .reverse()
-                  .map((rv, revIdx) => {
-                    const realIdx = reviews.length - 1 - revIdx;
-                    return `
-                  <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 flex items-start justify-between gap-3">
-                    <div>
-                      <div class="flex items-center gap-2">
-                        <span class="font-extrabold text-purple-950">${rv.playerName}</span>
-                        <span class="text-amber-500 text-sm">${"⭐".repeat(rv.rating)}</span>
-                        <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 text-[11px] font-bold">${rv.activityType}</span>
-                      </div>
-                      <p class="text-sm text-slate-700 mt-1">${rv.comment}</p>
-                      <p class="text-[11px] text-slate-400 mt-1">ด่าน: ${rv.stageName} • ${rv.createdAt}</p>
-                    </div>
-                    <button data-del-rev="${realIdx}" class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-xs font-bold shrink-0">ลบ</button>
-                  </div>
-                `;
-                  })
-                  .join("")
-          }
-        </div>
-      `;
-
-      container.querySelectorAll("[data-del-rev]").forEach((btn) => {
-        btn.onclick = () => {
-          const idx = Number(btn.dataset.delRev);
-          showCustomConfirm({
-            title: "ยืนยันการลบรีวิว",
-            message: "ต้องการลบข้อความรีวิวนี้ใช่หรือไม่?",
-            onConfirm: () => {
-              const list = Store.getReviews();
-              list.splice(idx, 1);
-              Store.saveReviews(list);
-              renderAdminTabContent();
-            },
-          });
-        };
-      });
-
-      document.getElementById("btnExportReviewsCsv").onclick = () => {
-        const bom = "\uFEFF";
-        const lines = ["Player Name,Activity Type,Stage,Rating,Comment,Date"];
-        reviews.forEach((rv) => {
-          lines.push(
-            [
-              `"${(rv.playerName || "").replace(/"/g, '""')}"`,
-              rv.activityType,
-              `"${(rv.stageName || "").replace(/"/g, '""')}"`,
-              rv.rating,
-              `"${(rv.comment || "").replace(/"/g, '""')}"`,
-              `"${rv.createdAt || ""}"`,
-            ].join(","),
-          );
-        });
-        const blob = new Blob([bom + lines.join("\n")], {
-          type: "text/csv;charset=utf-8;",
-        });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = "buu_library_reviews.csv";
-        a.click();
-      };
-    } else if (activeAdminTab === "leaderboard") {
-
-    /* -------------------- MENU 9: LEADERBOARD MANAGEMENT -------------------- */
-      const lbAll = Store.getLeaderboard();
-      const stageKeys = [...new Set([...Store.getStages().map(s => String(s.id)), ...lbAll.map(x => String(x.stageId || ""))])];
-      const selected = adminLeaderboardStage;
-      const visibleRows = lbAll.map((item, idx) => ({ item, idx })).filter(({item}) => selected === "ALL" || String(item.stageId || "") === selected).sort((a,b) => Number(b.item.stars)-Number(a.item.stars) || Number(a.item.timeSeconds)-Number(b.item.timeSeconds));
-      container.innerHTML = `
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h3 class="text-xl font-extrabold text-purple-950">🏆 จัดการตารางอันดับคะแนน (Leaderboard Management)</h3>
-          <button id="btnResetFreeLb" class="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-extrabold shadow">🗑️ รีเซ็ตคะแนน Free Play ทั้งหมด</button>
-        </div>
-
-        <label class="text-sm font-bold">เลือกด่าน <select id="adminLbStage" class="border rounded-xl p-2"></select></label>
-        <div class="bg-white border-2 border-purple-200 rounded-2xl p-4 overflow-x-auto">
-          <table class="w-full text-left text-xs sm:text-sm">
-            <thead>
-              <tr class="border-b-2 border-purple-100 text-purple-900">
-                <th class="py-2 px-2">ชื่อผู้เล่น</th>
-                <th class="py-2 px-2">ประเภท</th>
-                <th class="py-2 px-2">ด่าน</th>
-                <th class="py-2 px-2 text-right">คะแนน</th>
-                <th class="py-2 px-2 text-right">เวลา</th>
-                <th class="py-2 px-2 text-right">ลบ</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 font-semibold">
-              ${
-                visibleRows.length === 0
-                  ? `<tr><td colspan="6" class="py-6 text-center text-slate-400">ยังไม่มีคะแนนในหมวดนี้</td></tr>`
-                  : visibleRows.map(({item, idx}) => `
-                    <tr>
-                      <td class="py-2 px-2 font-bold text-purple-950">${item.playerName}</td>
-                      <td class="py-2 px-2"><span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 text-xs">${item.activityType}</span></td>
-                      <td class="py-2 px-2 text-xs text-slate-600">${item.stageName || item.stageId}</td>
-                      <td class="py-2 px-2 text-right text-amber-600 font-extrabold">⭐ ${item.stars}</td>
-                      <td class="py-2 px-2 text-right text-sky-700">${formatSeconds(item.timeSeconds)}</td>
-                      <td class="py-2 px-2 text-right">
-                        <button data-del-lb="${idx}" class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 text-xs font-bold">ลบ</button>
-                      </td>
-                    </tr>
-                  `,
-                      )
-                      .join("")
-              }
-            </tbody>
-          </table>
-        </div>
-      `;
-
-      const stageFilter = document.getElementById("adminLbStage");
-      stageFilter.add(new Option("ทุกด่าน", "ALL"));
-      stageKeys.forEach(key => stageFilter.add(new Option(Store.getStages().find(s => String(s.id) === key)?.name || key || "ไม่ระบุด่าน", key)));
-      stageFilter.value = selected;
-      stageFilter.onchange = () => { adminLeaderboardStage = stageFilter.value; renderAdminTabContent(); };
-      document.getElementById("btnResetFreeLb").onclick = () => {
-        showCustomConfirm({
-          title: "ยืนยันการรีเซ็ตตารางคะแนน Free Play",
-          message:
-            "ข้อมูลคะแนนโหมด Free Play ทั้งหมดจะถูกลบออกอย่างถาวร ดำเนินการต่อหรือไม่?",
-          onConfirm: () => {
-            Store.saveLeaderboard(
-              Store.getLeaderboard().filter((x) => x.activityType !== "FREE"),
-            );
-            renderAdminTabContent();
+            return AdminAPI.updateQuestion({
+              question_id: question.question_id,
+              is_active: !active
+            });
           },
-        });
-      };
+          "ยืนยันเปลี่ยนสถานะคำถาม?"
+        )
+      );
 
-      container.querySelectorAll("[data-del-lb]").forEach((btn) => {
-        btn.onclick = () => {
-          const idx = Number(btn.dataset.delLb);
-          const list = Store.getLeaderboard();
-          list.splice(idx, 1);
-          Store.saveLeaderboard(list);
-          renderAdminTabContent();
-        };
-      });
-    } else if (activeAdminTab === "settings") {
+      async function moveQuestion(direction) {
+        const targetIndex = index + direction;
 
-    /* -------------------- MENU 10: SYSTEM SETTINGS & BACKUP -------------------- */
-      const settings = Store.getSettings();
-      container.innerHTML = `
-        <h3 class="text-xl font-extrabold text-purple-950 mb-4">⚙️ ตั้งค่าระบบและสำรองข้อมูล (System Settings & Backup)</h3>
+        if (
+          targetIndex < 0 ||
+          targetIndex >= questions.length
+        ) {
+          return;
+        }
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <!-- Character PNG Sprite Uploader -->
-          <div class="bg-white border-2 border-purple-200 rounded-2xl p-4">
-            <h4 class="font-extrabold text-purple-950 mb-1">👾 ปรับแต่งตัวละครหลัก (MEEDEE PNG)</h4>
-            <p class="text-xs text-slate-500 mb-3">อัปโหลดไฟล์ PNG พื้นหลังโปร่งใส เพื่อใช้แทนตัวละครเริ่มต้นในเกม (หากไม่ระบุ ระบบจะใช้ตัวละคร MEEDEE 3D มาตรฐาน)</p>
-            <input id="inputUploadCharPng" type="file" accept="image/png,image/webp" class="text-xs font-bold text-purple-900" />
-            <div class="mt-3 flex items-center gap-3">
-              <div class="w-16 h-16 rounded-2xl bg-purple-100 border border-purple-300 flex items-center justify-center overflow-hidden">
-                ${
-                  settings.customCharacterPng
-                    ? `<img src="${settings.customCharacterPng}" class="w-full h-full object-contain" />`
-                    : `<span class="text-xs font-bold text-purple-700">Default 3D</span>`
-                }
-              </div>
-              ${
-                settings.customCharacterPng
-                  ? `<button id="btnResetCharPng" class="px-3 py-1.5 rounded-xl bg-rose-100 text-rose-700 text-xs font-bold">คืนค่าตัวละครเริ่มต้น</button>`
-                  : ""
-              }
-            </div>
-          </div>
+        const orderedIds = questions.map(
+          q => q.question_id
+        );
 
-          <!-- Review & Validation Rules -->
-          <div class="bg-white border-2 border-purple-200 rounded-2xl p-4">
-            <h4 class="font-extrabold text-purple-950 mb-2">📝 ตั้งค่าเงื่อนไขรีวิวและชื่อผู้เล่น</h4>
-            <label class="flex items-center gap-2 text-xs font-bold text-slate-800 mb-2.5 cursor-pointer">
-              <input id="setReqReviewFree" type="checkbox" ${settings.requireReviewFreePlay !== false ? "checked" : ""} class="w-4 h-4 accent-purple-700" />
-              บังคับประเมินความพึงพอใจหลังจบด่าน Free Play
-            </label>
-            <div class="mb-2.5">
-              <label class="text-xs font-bold text-slate-700">เงื่อนไขรีวิวในห้องอบรม (Training Room):</label>
-              <select id="setReviewPolicyRoom" class="mt-1 w-full px-3 py-2 rounded-xl border border-purple-300 text-xs font-bold bg-white">
-                <option value="POST_ONLY" ${settings.reviewPolicyTraining === "POST_ONLY" ? "selected" : ""}>แสดงฟอร์มรีวิวหลังจบ POST-TEST เท่านั้น</option>
-                <option value="BOTH" ${settings.reviewPolicyTraining === "BOTH" ? "selected" : ""}>แสดงทั้งหลัง PRE-TEST และ POST-TEST</option>
-              </select>
-            </div>
-            <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
-              <input id="setAllowDupName" type="checkbox" ${settings.allowDuplicateFreePlayName ? "checked" : ""} class="w-4 h-4 accent-purple-700" />
-              อนุญาตให้ใช้ชื่อซ้ำในโหมด Free Play ได้
-            </label>
-            <button id="btnSaveSysSettings" class="mt-3 px-4 py-2 rounded-xl bg-purple-700 text-white text-xs font-extrabold">บันทึกการตั้งค่า</button>
-          </div>
-        </div>
+        [
+          orderedIds[index],
+          orderedIds[targetIndex]
+        ] = [
+          orderedIds[targetIndex],
+          orderedIds[index]
+        ];
 
-        <!-- Backup & Restore JSON -->
-        <div class="mt-4 bg-white border-2 border-amber-300 rounded-2xl p-4">
-          <h4 class="font-extrabold text-purple-950 mb-1">💾 สำรองข้อมูลทั้งหมดและกู้คืนระบบ (Backup & Restore)</h4>
-          <p class="text-xs text-slate-600 mb-3">ส่งออกข้อมูลห้องอบรม ด่าน คลังข้อสอบ คะแนน และรีวิวทั้งหมดเป็นไฟล์ JSON หรือนำเข้าไฟล์สำรองเพื่อกู้คืนข้อมูล</p>
-          <div class="flex flex-wrap gap-2.5">
-            <button id="btnBackupAllJson" class="px-4 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-extrabold shadow">📤 ดาวน์โหลดไฟล์สำรองข้อมูล (.json)</button>
-            <label class="px-4 py-2.5 rounded-xl bg-amber-400 text-purple-950 text-xs font-extrabold cursor-pointer shadow">
-              📥 กู้คืนข้อมูลจากไฟล์ (.json)
-              <input id="inputRestoreAllJson" type="file" accept=".json" class="hidden" />
-            </label>
-          </div>
-        </div>
-      `;
+        await adminMutation(
+          container,
+          requestId,
+          async () => {
+            await adminEnsureStageEditable(stage.stage_id);
 
-      document.getElementById("inputUploadCharPng").onchange = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          const s = Store.getSettings();
-          s.customCharacterPng = reader.result;
-          Store.saveSettings(s);
-          renderAdminTabContent();
-        };
-        reader.readAsDataURL(file);
-      };
+            const latest = await adminLoadQuestions(
+              stage.stage_id
+            );
 
-      const resetPngBtn = document.getElementById("btnResetCharPng");
-      if (resetPngBtn) {
-        resetPngBtn.onclick = () => {
-          const s = Store.getSettings();
-          s.customCharacterPng = "";
-          Store.saveSettings(s);
-          renderAdminTabContent();
-        };
+            const latestIds = latest.map(
+              q => q.question_id
+            );
+
+            const originalIds = questions.map(
+              q => q.question_id
+            );
+
+            if (
+              JSON.stringify(latestIds) !==
+              JSON.stringify(originalIds)
+            ) {
+              throw new Error(
+                "ลำดับคำถามถูกเปลี่ยน กรุณารีเฟรชข้อมูล"
+              );
+            }
+
+            return AdminAPI.reorderQuestions({
+              stage_id: stage.stage_id,
+              ordered_ids: orderedIds
+            });
+          }
+        );
       }
 
-      document.getElementById("btnSaveSysSettings").onclick = () => {
-        const s = Store.getSettings();
-        s.requireReviewFreePlay =
-          document.getElementById("setReqReviewFree").checked;
-        s.reviewPolicyTraining = document.getElementById(
-          "setReviewPolicyRoom",
-        ).value;
-        s.allowDuplicateFreePlayName =
-          document.getElementById("setAllowDupName").checked;
-        Store.saveSettings(s);
-        showGameToast("บันทึกการตั้งค่าระบบเรียบร้อยแล้ว", "checkpoint");
-      };
+      const up = adminGrayButton(
+        "↑ เลื่อนขึ้น",
+        () => moveQuestion(-1)
+      );
 
-      document.getElementById("btnBackupAllJson").onclick = () => {
-        const dump = {
-          stages: Store.getStages(),
-          questions: Store.getAllQuestions(),
-          rooms: Store.getRooms(),
-          participants: Store.getParticipants(),
-          sessions: Store.getSessions(),
-          attempts: Store.getAttempts(),
-          leaderboard: Store.getLeaderboard(),
-          reviews: Store.getReviews(),
-          settings: Store.getSettings(),
-        };
-        const blob = new Blob([JSON.stringify(dump, null, 2)], {
-          type: "application/json",
-        });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `buu_library_quest_backup_${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-      };
+      const down = adminGrayButton(
+        "↓ เลื่อนลง",
+        () => moveQuestion(1)
+      );
 
-      document.getElementById("inputRestoreAllJson").onchange = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          try {
-            const data = JSON.parse(reader.result);
-            if (data.stages) Store.saveStages(data.stages);
-            if (data.questions) Store.saveAllQuestions(data.questions);
-            if (data.rooms) Store.saveRooms(data.rooms);
-            if (data.participants) Store.saveParticipants(data.participants);
-            if (data.sessions) Store.saveSessions(data.sessions);
-            if (data.attempts) Store.saveAttempts(data.attempts);
-            if (data.leaderboard) Store.saveLeaderboard(data.leaderboard);
-            if (data.reviews) Store.saveReviews(data.reviews);
-            if (data.settings) Store.saveSettings(data.settings);
-            renderAdminTabContent();
-          } catch (_) {}
-        };
-        reader.readAsText(file);
-      };
+      up.disabled = index <= 0;
+      down.disabled = index >= questions.length - 1;
+
+      actions.append(edit, toggle, up, down);
+
+      card.append(
+        optionGrid,
+        createAdminUIElement(
+          "p",
+          "text-sm font-bold text-green-700",
+          "เฉลย: " + question.correct_answer
+        ),
+        createAdminUIElement(
+          "p",
+          "text-sm text-slate-600 whitespace-pre-wrap",
+          "คำอธิบาย: " + (question.explanation || "-")
+        ),
+        actions,
+        createAdminUIElement(
+          "p",
+          "text-xs text-slate-400 break-all",
+          question.question_id
+        )
+      );
+
+      list.appendChild(card);
+    });
+
+    if (!filtered.length) {
+      list.appendChild(
+        createAdminNotice("ไม่พบคำถาม")
+      );
     }
   }
 
+  search.oninput = () => {
+    AdminState.questionSearch = search.value;
+    renderList();
+  };
+
+  filter.onchange = () => {
+    AdminState.questionStatus = filter.value;
+    renderList();
+  };
+
+  container.replaceChildren(
+    adminHeading("Question Bank Management"),
+    toolbar,
+    stats,
+    adminField("เลือกด่าน", stageSelect),
+    adminField("ค้นหาคำถาม", search),
+    adminField("กรองสถานะ", filter),
+    editor,
+    count,
+    list
+  );
+
+  renderList();
+}
+
+
+// ============================================================
+// 14. REGISTER BACKEND MODULES
+// ============================================================
+
+registerBackendAdminModule(
+  "overview",
+  renderBackendAdminOverview
+);
+
+registerBackendAdminModule(
+  "rooms",
+  renderBackendRoomManagement
+);
+
+registerBackendAdminModule(
+  "activity",
+  renderBackendActivityControl
+);
+
+registerBackendAdminModule(
+  "players",
+  renderBackendParticipantManagement
+);
+
+registerBackendAdminModule(
+  "stages",
+  renderBackendStageManagement
+);
+
+registerBackendAdminModule(
+  "questions",
+  renderBackendAdminQuestions
+);
+
+
+// ============================================================
+// 15. INITIALIZE ADMIN UI
+// ============================================================
+
+function initializeBackendAdminUI() {
+  if (window.questAdminUIInitialized) return;
+
+  window.questAdminUIInitialized = true;
+
+  setupAdminEmailInput();
+
+  adminElement("btnOpenAdmin")?.addEventListener(
+    "click",
+    () => {
+      if (window.AdminAPI?.isLoggedIn()) {
+        openAdminDashboard(activeAdminTab);
+      } else {
+        showAdminLogin();
+      }
+    }
+  );
+
+  adminElement("btnCancelAdminLogin")?.addEventListener(
+    "click",
+    () => {
+      if (!adminLoginBusy) {
+        adminSetHidden("adminLoginModal", true);
+      }
+    }
+  );
+
+  adminElement("btnSubmitAdminLogin")?.addEventListener(
+    "click",
+    event => {
+      event.preventDefault();
+      attemptAdminLogin();
+    }
+  );
+
+  adminElement("adminPasswordInput")?.addEventListener(
+    "keydown",
+    event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        attemptAdminLogin();
+      }
+    }
+  );
+
+  adminElement("adminEmailInput")?.addEventListener(
+    "keydown",
+    event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        adminElement("adminPasswordInput")?.focus();
+      }
+    }
+  );
+
+  adminElement("btnCloseAdminDashboard")?.addEventListener(
+    "click",
+    async () => {
+      try {
+        await logoutBackendAdmin();
+      } catch (error) {
+        console.warn("Admin logout:", error.message);
+      }
+
+      if (typeof populateStartStageDropdown === "function") {
+        try {
+          await populateStartStageDropdown();
+        } catch (error) {
+          console.warn(error.message);
+        }
+      }
+
+      if (typeof validateStartInputs === "function") {
+        validateStartInputs();
+      }
+    }
+  );
+
+  document.querySelectorAll(".admin-nav-btn").forEach(
+    button => {
+      button.addEventListener("click", () => {
+        if (AdminState.busy) return;
+
+        if (!window.AdminAPI?.isLoggedIn()) {
+          showAdminLogin();
+          return;
+        }
+
+        activeAdminTab = button.dataset.adminTab;
+
+        updateAdminNavStyles();
+        renderAdminTabContent();
+      });
+    }
+  );
+}
+
+
+// ============================================================
+// 16. ADMIN AUTH STATE
+// ============================================================
+
+window.addEventListener(
+  "admin-auth-changed",
+  event => {
+    if (!event.detail?.loggedIn) {
+      stopAdminSessionMonitor();
+      closeBackendAdminDashboard();
+
+      adminSelectedRoomId = null;
+      adminSelectedStageId = null;
+
+      AdminState.questionSearch = "";
+      AdminState.questionStatus = "ALL";
+    }
+  }
+);
+
+window.addEventListener(
+  "pagehide",
+  stopAdminSessionMonitor
+);
+
+
+// ============================================================
+// 17. LOCAL ADMIN MODULE TESTS
+// ============================================================
+
+function testQuestionBankModule() {
+  const checks = {
+    adminAPI:
+      typeof window.AdminAPI?.call === "function",
+
+    getAdminStages:
+      typeof window.AdminAPI?.getAdminStages === "function",
+
+    getAdminQuestions:
+      typeof window.AdminAPI?.getAdminQuestions === "function",
+
+    addQuestion:
+      typeof window.AdminAPI?.addQuestion === "function",
+
+    updateQuestion:
+      typeof window.AdminAPI?.updateQuestion === "function",
+
+    reorderQuestions:
+      typeof window.AdminAPI?.reorderQuestions === "function",
+
+    moduleRegistered:
+      backendAdminModules.has("questions"),
+
+    activeBoolean:
+      adminIsTrue(true) === true,
+
+    inactiveBoolean:
+      adminIsTrue(false) === false,
+
+    activeString:
+      adminIsTrue("TRUE") === true,
+
+    inactiveString:
+      adminIsTrue("FALSE") === false,
+
+    validImage:
+      adminImageURL("https://example.com/image.png") ===
+      "https://example.com/image.png"
+  };
+
+  return adminTestResult(
+    "Question Bank Test",
+    checks
+  );
+}
+
+function adminTestResult(title, checks) {
+  const names = Object.keys(checks);
+
+  const failed = names.filter(
+    name => !checks[name]
+  );
+
+  console.table(
+    names.map(name => ({
+      test: name,
+      result: checks[name] ? "PASS" : "FAIL"
+    }))
+  );
+
+  const result = {
+    success: failed.length === 0,
+    passed: names.length - failed.length,
+    failed: failed.length,
+    total: names.length,
+    failed_checks: failed
+  };
+
+  console.log(title, result);
+
+  return result;
+}
+
+function testAdminDashboardModules() {
+  const checks = {
+    adminLogin:
+      typeof window.AdminAPI?.login === "function",
+
+    adminLogout:
+      typeof window.AdminAPI?.logout === "function",
+
+    adminSession:
+      typeof window.AdminAPI?.validateSession === "function",
+
+    overview:
+      backendAdminModules.has("overview"),
+
+    rooms:
+      backendAdminModules.has("rooms"),
+
+    activity:
+      backendAdminModules.has("activity"),
+
+    players:
+      backendAdminModules.has("players"),
+
+    stages:
+      backendAdminModules.has("stages"),
+
+    questions:
+      backendAdminModules.has("questions"),
+
+    dashboardRenderer:
+      typeof renderAdminTabContent === "function",
+
+    questionValidator:
+      typeof adminValidateQuestion === "function",
+
+    mutationHandler:
+      typeof adminMutation === "function",
+
+    roomAPI:
+      typeof window.AdminAPI?.getRooms === "function",
+
+    stageAPI:
+      typeof window.AdminAPI?.getAdminStages === "function",
+
+    questionAPI:
+      typeof window.AdminAPI?.getAdminQuestions === "function",
+
+    activityAPI:
+      typeof window.AdminAPI?.startActivity === "function",
+
+    participantAPI:
+      typeof window.AdminAPI?.getRoomParticipants === "function"
+  };
+
+  return adminTestResult(
+    "Admin Dashboard Modules Test",
+    checks
+  );
+}
+
+function testAllAdminModules() {
+  const results = [
+    testAdminDashboardModules(),
+    testQuestionBankModule()
+  ];
+
+  const result = {
+    success: results.every(item => item.success),
+
+    passed: results.reduce(
+      (sum, item) => sum + item.passed,
+      0
+    ),
+
+    failed: results.reduce(
+      (sum, item) => sum + item.failed,
+      0
+    ),
+
+    total: results.reduce(
+      (sum, item) => sum + item.total,
+      0
+    )
+  };
+
+  console.log(
+    "BUU LIBRARY QUEST — ALL ADMIN TESTS",
+    result
+  );
+
+  return result;
+}
+
+
+// ============================================================
+// 18. GLOBAL EXPORTS
+// ============================================================
+
+Object.assign(window, {
+  openAdminDashboard,
+  closeBackendAdminDashboard,
+  logoutBackendAdmin,
+  renderAdminTabContent,
+  updateAdminNavStyles,
+  registerBackendAdminModule,
+
+  renderBackendAdminOverview,
+  renderBackendRoomManagement,
+  renderBackendActivityControl,
+  renderBackendParticipantManagement,
+  renderBackendStageManagement,
+  renderBackendAdminQuestions,
+
+  testQuestionBankModule,
+  testAdminDashboardModules,
+  testAllAdminModules
+});
+
+window.questAdminVersion = "2.3.0";
+
+window.questAdminDashboardReady = true;
+window.questAdminRoomsReady = true;
+window.questAdminActivityReady = true;
+window.questAdminPlayersReady = true;
+window.questAdminStagesReady = true;
+window.questQuestionBankReady = true;
+
+if (document.readyState === "loading") {
+  document.addEventListener(
+    "DOMContentLoaded",
+    initializeBackendAdminUI,
+    { once: true }
+  );
+} else {
+  initializeBackendAdminUI();
+}
+
+console.info(
+  "[BUU Library Quest] Admin v2.3.0 Ready"
+);
+
+
+// ============================================================
+// END OF js/admin.js
+// VERSION 2.3.0
+// ============================================================
