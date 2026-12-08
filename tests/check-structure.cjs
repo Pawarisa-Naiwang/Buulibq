@@ -16,7 +16,7 @@ for (const file of ['index.html', 'admin.html']) {
     return nodes.get(id);
   }
   const document = {body:{dataset:{page:file==='admin.html'?'admin':''}},getElementById(id){assert(ids.has(id),`Missing DOM id: ${id}`);return element(id)},querySelector(sel){return sel.startsWith('#')?element(sel.slice(1)):null},querySelectorAll(){return []},createElement(){return element(Symbol())}};
-  const sandbox = {document,console:{log(){},error(){}},navigator:{},innerWidth:1200,innerHeight:800,addEventListener(){},requestAnimationFrame(){},setTimeout(){},clearTimeout(){},fetch:async()=>({ok:true,json:async()=>({success:true,data:[]})}),URL};
+  const sandbox = {document,console:{log(){},info(){},warn(){},error(){}},navigator:{},innerWidth:1200,innerHeight:800,addEventListener(){},requestAnimationFrame(){},setTimeout(){},clearTimeout(){},fetch:async()=>({ok:true,json:async()=>({success:true,data:[]})}),URL};
   sandbox.window=sandbox;
   vm.createContext(sandbox);
   for(const script of scripts) new vm.Script(read(script),{filename:script}).runInContext(sandbox);
@@ -24,3 +24,26 @@ for (const file of ['index.html', 'admin.html']) {
   assert.equal(vm.runInContext('typeof mainLoop',sandbox),'function');
   console.log(file+': local references, script order and mocked initialization PASS');
 }
+assert.equal(
+  vm.runInContext(
+    'window.questAdminReviewsReady',
+    sandbox
+  ),
+  true
+);
+
+assert.equal(
+  vm.runInContext(
+    'window.questAdminReviewsVersion',
+    sandbox
+  ),
+  '2.5.0'
+);
+
+assert.equal(
+  vm.runInContext(
+    'typeof window.testAdminReviewModule',
+    sandbox
+  ),
+  'function'
+);
