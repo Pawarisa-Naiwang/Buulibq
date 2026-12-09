@@ -1082,12 +1082,27 @@
             กรุณายืนยันตัวตนเพื่อจัดการห้องอบรมและคลังข้อมูล
           </p>
         </div>
-        <input
-          id="adminPasswordInput"
-          type="password"
-          placeholder="รหัสผ่านผู้ดูแลระบบ"
-          class="w-full px-4 py-3 rounded-2xl border-2 border-purple-300 focus:border-purple-600 focus:outline-none font-bold text-center text-purple-950"
-        />
+        console.table({
+
+  Version:
+    window.questAdminPasswordVisibilityVersion,
+
+  Ready:
+    window.questAdminPasswordVisibilityReady,
+
+  EmailInput:
+    !!document.getElementById("adminEmailInput"),
+
+  PasswordInput:
+    !!document.getElementById("adminPasswordInput"),
+
+  ToggleButton:
+    !!document.getElementById("btnToggleAdminPassword"),
+
+  ForgotPassword:
+    !!document.getElementById("btnForgotAdminPassword")
+
+});
         <p
           id="adminLoginError"
           class="hidden text-xs font-bold text-rose-600 text-center mt-2"
