@@ -1,0 +1,58 @@
+[
+    {
+        "stage_id":  "STG_01",
+        "stage_name":  "OPAC Detective (นักสืบสืบค้นทรัพยากร)",
+        "description":  "เรียนรู้เทคนิคการสืบค้นหนังสือและทรัพยากรสารสนเทศผ่านระบบ BUU OPAC การใช้ตัวดำเนินการบูลีน และเลขหมู่หนังสือ LC",
+        "theme":  "pastel-lavender",
+        "background_url":  "",
+        "character_image_url":  "",
+        "status":  "ACTIVE",
+        "question_limit":  10,
+        "created_at":  "2026-12-02T02:11:06.280Z",
+        "updated_at":  "2026-12-02T02:11:06.280Z",
+        "background":  "",
+        "character_image":  ""
+    },
+    {
+        "stage_id":  "STG_02",
+        "stage_name":  "Library Explorer (นักสำรวจหอสมุด ม.บูรพา)",
+        "description":  "ทำความรู้จักบริการพื้นที่การเรียนรู้ ชั้นหนังสือ โซน Co-Working Space และบริการยืม-คืนทรัพยากรของสำนักหอสมุด ม.บูรพา",
+        "theme":  "opac",
+        "background_url":  "",
+        "character_image_url":  "",
+        "status":  "ACTIVE",
+        "question_limit":  10,
+        "created_at":  "2026-12-02T02:11:06.280Z",
+        "updated_at":  "2026-12-09T01:37:42.747Z",
+        "background":  "",
+        "character_image":  ""
+    },
+    {
+        "stage_id":  "STG_03",
+        "stage_name":  "Smart Study Challenge (ภารกิจฐานข้อมูลอิเล็กทรอนิกส์)",
+        "description":  "เจาะลึกการเข้าถึงฐานข้อมูลออนไลน์ E-Journals, E-Books, ThaiLIS และการใช้งานเครือข่ายนอกมหาวิทยาลัย (OpenAthens / VPN)",
+        "theme":  "peach-cream",
+        "background_url":  "",
+        "character_image_url":  "",
+        "status":  "ACTIVE",
+        "question_limit":  10,
+        "created_at":  "2026-12-02T02:11:06.280Z",
+        "updated_at":  "2026-12-02T02:11:06.280Z",
+        "background":  "",
+        "character_image":  ""
+    },
+    {
+        "stage_id":  "STG_04",
+        "stage_name":  "The Library Master (ปรมาจารย์จริยธรรมและการอ้างอิง)",
+        "description":  "เชี่ยวชาญการประเมินความน่าเชื่อถือของสารสนเทศ การเขียนอ้างอิง APA 7th, โปรแกรมจัดการบรรณานุกรม และจริยธรรมทางวิชาการ",
+        "theme":  "royal-twilight",
+        "background_url":  "",
+        "character_image_url":  "",
+        "status":  "ACTIVE",
+        "question_limit":  10,
+        "created_at":  "2026-12-02T02:11:06.280Z",
+        "updated_at":  "2026-12-02T02:11:06.280Z",
+        "background":  "",
+        "character_image":  ""
+    }
+]

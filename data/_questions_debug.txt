@@ -1,0 +1,15 @@
+[
+
+    {
+      "question_id": "QST_0101", "stage_id": "STG_01", "sort_order": 1, "score": 100, "is_active": true, "image_url": "",
+      "question_text": "ระบบสืบค้นทรัพยากรสารสนเทศหลักของสำนักหอสมุด มหาวิทยาลัยบูรพา มีชื่อเรียกว่าอะไร?",
+      "option_a": "BUU OPAC (Online Public Access Catalog)",
+      "option_b": "BUU E-Banking System",
+      "option_c": "BUU Registrar Portal",
+      "option_d": "BUU Smart Dormitory",
+      "correct_answer": "A",
+      "explanation": "BUU OPAC คือระบบฐานข้อมูลรายการทรัพยากรออนไลน์ที่ใช้ค้นหาหนังสือ วารสาร และสื่อโสตทัศน์ของสำนักหอสมุด ม.บูรพา"
+    },
+    {
+      "question_id": "QST_0102", "stage_id": "STG_01", "sort_order": 2, "score": 100, "is_active": true, "image_url": "",
+      "question_text": "สำนักหอสมุด มหาวิทยาลัยบูรพา ใช้ระบบการจั

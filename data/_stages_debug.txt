@@ -1,0 +1,14 @@
+[
+    {
+      "stage_id": "STG_01",
+      "stage_name": "OPAC Detective (นักสืบสืบค้นทรัพยากร)",
+      "description": "เรียนรู้เทคนิคการสืบค้นหนังสือและทรัพยากรสารสนเทศผ่านระบบ BUU OPAC การใช้ตัวดำเนินการบูลีน และเลขหมู่หนังสือ LC",
+      "theme": "pastel-lavender",
+      "background": "",
+      "character_image": "",
+      "status": "ACTIVE",
+      "question_limit": 10,
+      "created_at": "2026-12-09T07:58:04.8399568Z",
+      "updated_at": "2026-12-09T07:58:04.8399568Z"
+    },
+   
